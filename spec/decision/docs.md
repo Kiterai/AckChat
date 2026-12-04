@@ -29,6 +29,8 @@ docs/およびREADME.mdには人間向けのドキュメントを格納する。
 - docs/usage.md
     - 各画面の説明
     - 各画面の操作方法
+- docs/dev/db.md
+    - データベースのテーブル構造
 - docs/dev/test.md
     - テスト手順
 - docs/dev/architecture.md
