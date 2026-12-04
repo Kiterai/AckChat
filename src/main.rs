@@ -99,6 +99,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     auth::initialize(&db).await?;
     sqlx::query("UPDATE turns SET state = 'error', error = 'サーバーの再起動により中断しました' WHERE state = 'running'")
         .execute(&db).await?;
+    sqlx::query("UPDATE sessions SET title_pending = false WHERE title_pending")
+        .execute(&db)
+        .await?;
 
     let allowed_bases = std::env::var("ALLOWED_API_BASES")
         .unwrap_or_else(|_| "https://api.openai.com/v1".into())

@@ -139,12 +139,14 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
                 .take(80)
                 .collect();
             let position = library::top_position(&mut tx).await?;
-            sqlx::query("INSERT INTO sessions (id, name, position) VALUES ($1, $2, $3)")
-                .bind(id)
-                .bind(name)
-                .bind(position)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "INSERT INTO sessions (id, name, position, title_pending) VALUES ($1, $2, $3, true)",
+            )
+            .bind(id)
+            .bind(name)
+            .bind(position)
+            .execute(&mut *tx)
+            .await?;
             id
         }
         None => return Err(Error::bad("分岐元が無効です")),
@@ -209,10 +211,27 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
                 .await
         {
             eprintln!("turn completion: {error}");
-            return;
         }
-        if is_first && result.is_ok() {
-            provider.title(session_id, &input.prompt).await;
+        if is_first {
+            let title = if result.is_ok() {
+                tokio::time::timeout(Duration::from_secs(20), provider.title(&input.prompt))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            if let Err(error) = sqlx::query(
+                "UPDATE sessions SET name = COALESCE($2, name), title_pending = false
+                 WHERE id = $1 AND title_pending AND NOT manual_name",
+            )
+            .bind(session_id)
+            .bind(title)
+            .execute(&provider.app.db)
+            .await
+            {
+                eprintln!("session title: {error}");
+            }
         }
     });
     Ok(Json(
@@ -377,7 +396,7 @@ impl Provider {
         Ok(())
     }
 
-    async fn title(&self, session_id: Uuid, prompt: &str) {
+    async fn title(&self, prompt: &str) -> Option<String> {
         let prompt: String = prompt.chars().take(2000).collect();
         let generated = self
             .generate(
@@ -386,26 +405,17 @@ impl Provider {
                 "default",
                 None,
             )
-            .await;
-        if let Ok(title) = generated {
-            let title: String = title
-                .trim()
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .replace('\0', "")
-                .chars()
-                .take(80)
-                .collect();
-            if !title.is_empty() {
-                let _ =
-                    sqlx::query("UPDATE sessions SET name = $2 WHERE id = $1 AND NOT manual_name")
-                        .bind(session_id)
-                        .bind(title)
-                        .execute(&self.app.db)
-                        .await;
-            }
-        }
+            .await
+            .ok()?;
+        let title: String = generated
+            .trim()
+            .lines()
+            .next()?
+            .replace('\0', "")
+            .chars()
+            .take(80)
+            .collect();
+        (!title.is_empty()).then_some(title)
     }
 }
 

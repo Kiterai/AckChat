@@ -12,8 +12,9 @@ use uuid::Uuid;
 pub async fn list(State(app): State<App>) -> Result<Json<Value>> {
     let items: Vec<Value> = sqlx::query_scalar(
         "SELECT to_jsonb(item) FROM (
-            SELECT id, name, NULL::uuid AS group_id, true AS is_group, position FROM session_groups
-            UNION ALL SELECT id, name, group_id, false, position FROM sessions
+            SELECT id, name, NULL::uuid AS group_id, true AS is_group, position, false AS title_pending
+            FROM session_groups
+            UNION ALL SELECT id, name, group_id, false, position, title_pending FROM sessions
          ) item ORDER BY position, id",
     )
     .fetch_all(&app.db)
@@ -95,7 +96,7 @@ pub async fn rename_session(
         &app,
         id,
         &input.name,
-        "UPDATE sessions SET name = $2, manual_name = true WHERE id = $1",
+        "UPDATE sessions SET name = $2, manual_name = true, title_pending = false WHERE id = $1",
     )
     .await
 }

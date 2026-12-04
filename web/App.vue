@@ -41,7 +41,7 @@ let source
 let selection = 0
 let retry
 let touch
-let titleRefresh
+let libraryRevision = 0
 
 const tree = computed(() => indexThread(turns.value))
 const path = computed(() => threadPath(tree.value, leaf.value))
@@ -76,6 +76,11 @@ watch(dark, value => {
 watch(efforts, list => {
   if (!list.includes(effort.value)) effort.value = 'default'
 })
+watch(items, (list, _, cleanup) => {
+  if (!list.some(item => item.title_pending)) return
+  const timer = setTimeout(() => reloadLibrary().catch(report), 1500)
+  cleanup(() => clearTimeout(timer))
+})
 
 function report(failure) {
   if (failure.status === 401) clearAccount()
@@ -83,7 +88,9 @@ function report(failure) {
 }
 
 async function reloadLibrary() {
-  items.value = await api('/library')
+  const revision = ++libraryRevision
+  const list = await api('/library')
+  if (revision === libraryRevision) items.value = list
 }
 
 async function reloadSettings() {
@@ -119,6 +126,7 @@ async function login() {
 
 function clearAccount() {
   resetChat()
+  libraryRevision++
   email.value = ''
   modal.value = ''
   settings.value = { agents: [], connections: [], recent: [] }
@@ -131,7 +139,6 @@ function clearAccount() {
 function resetChat() {
   selection++
   source?.close()
-  clearTimeout(titleRefresh)
   session.value = null
   turns.value = []
   leaf.value = null
@@ -156,7 +163,6 @@ async function scrollTo(id, role = 'user') {
 async function openSession(id, target, role) {
   const request = ++selection
   source?.close()
-  clearTimeout(titleRefresh)
   try {
     const data = await api(`/sessions/${id}`)
     if (request !== selection) return
@@ -194,9 +200,6 @@ function follow(id, request) {
       stream.close()
       try {
         await Promise.all([reloadLibrary(), reloadSettings()])
-        if (request === selection && update.state === 'done') {
-          titleRefresh = setTimeout(() => reloadLibrary().catch(report), 2500)
-        }
       } catch (failure) {
         report(failure)
       }
@@ -400,7 +403,7 @@ function resize(event) {
 }
 
 onMounted(initialize)
-onUnmounted(() => { source?.close(); clearTimeout(titleRefresh) })
+onUnmounted(() => source?.close())
 </script>
 
 <template>
