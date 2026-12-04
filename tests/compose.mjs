@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
+
+const origin = 'http://app:8080'
+const email = 'verify@example.com'
+const password = 'ackchat-compose-verification'
+const apiKey = 'verification-key'
+const firstPrompt = 'ｶﾞ ＡＢＣ１２３％ _\n1行目'
+const branchPrompt = '別の分岐'
+const summary = 'Compose での確認'
+const responseText = '途中の回答 完了'
+const requests = []
+let cookie
+
+async function request(path, { method = 'GET', body, status = 200, writeHeader = true } = {}) {
+  const headers = {}
+  if (writeHeader) headers['X-AckChat'] = '1'
+  if (cookie) headers.Cookie = cookie
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  const response = await fetch(`${origin}${path}`, {
+    method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(10000),
+  })
+  const content = await response.text()
+  assert.equal(response.status, status, `${method} ${path}: ${content}`)
+  if (response.headers.has('set-cookie')) {
+    const setCookie = response.headers.get('set-cookie')
+    assert.match(setCookie, /HttpOnly/)
+    assert.match(setCookie, /SameSite=Strict/)
+    cookie = setCookie.split(';')[0]
+  }
+  const payload = response.headers.get('content-type')?.includes('application/json') ? JSON.parse(content) : content
+  return payload
+}
+
+async function awaitReady() {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const response = await fetch(origin, { signal: AbortSignal.timeout(1500) }).catch(() => null)
+    if (response?.ok) {
+      const html = await response.text()
+      assert.match(html, /<title>AckChat<\/title>/)
+      const script = html.match(/src="([^"]+\.js)"/)?.[1]
+      assert.ok(script, 'the production Vue bundle is referenced')
+      assert.ok((await fetch(`${origin}${script}`, { signal: AbortSignal.timeout(3000) })).ok)
+      return
+    }
+    await delay(500)
+  }
+  throw new Error('AckChat did not become ready')
+}
+
+async function login() {
+  await request('/api/library', { status: 401 })
+  await request('/api/login', { method: 'POST', body: { email, password }, status: 403, writeHeader: false })
+  await request('/api/login', { method: 'POST', body: { email, password } })
+}
+
+async function mockResponses(request, response) {
+  assert.equal(request.method, 'POST')
+  assert.equal(request.url, '/v1/responses')
+  assert.equal(request.headers.authorization, `Bearer ${apiKey}`)
+  const chunks = await Array.fromAsync(request)
+  const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  assert.equal(body.store, false)
+  assert.equal(body.stream, true)
+  requests.push(body)
+  if (body.input.at(-1).content === '失敗するリクエスト') {
+    response.writeHead(429).end()
+    return
+  }
+  const send = event => response.write(`data: ${JSON.stringify(event)}\r\n\r\n`)
+  response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  if (body.max_output_tokens) {
+    send({ type: 'response.output_text.delta', delta: summary })
+  } else {
+    send({ type: 'response.output_text.delta', delta: '途中の回答' })
+    await delay(900)
+    send({ type: 'response.output_text.delta', delta: ' 完了' })
+  }
+  send({ type: 'response.completed' })
+  response.end()
+}
+
+async function submit(settings, prompt, session_id, parent_id, state = 'done') {
+  const id = crypto.randomUUID()
+  const body = {
+    id, session_id, parent_id, prompt, agent_id: settings.agents[0].id,
+    connection_id: settings.connections[0].id, model: 'verification-model', effort: 'default', access: 'none',
+  }
+  const first = await request('/api/turns', { method: 'POST', body })
+  const retry = await request('/api/turns', { method: 'POST', body })
+  assert.deepEqual(retry, first)
+  const stream = await request(`/api/turns/${id}/stream`)
+  const updates = [...stream.matchAll(/^data: (.+)$/gm)].map(match => JSON.parse(match[1]))
+  const terminal = updates.at(-1)
+  assert.equal(terminal.state, state)
+  if (state === 'done') {
+    assert.ok(updates.some(update => update.state === 'running' && update.answer === '途中の回答'))
+    assert.equal(terminal.answer, responseText)
+  } else {
+    assert.match(terminal.error, /HTTP 429/)
+  }
+  return first
+}
+
+async function libraryWithSummary(id) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const library = await request('/api/library')
+    if (library.some(item => item.id === id && !item.title_pending && item.name === summary)) return library
+    await delay(250)
+  }
+  throw new Error('the generated title did not replace the fallback')
+}
+
+async function verifyChat() {
+  assert.deepEqual(await request('/api/library'), [], 'run against an empty verification project')
+  await request('/api/connections', {
+    method: 'POST', status: 201,
+    body: { kind: 'responses', base: 'http://verify:8090/v1', key: apiKey, models: ['verification-model'] },
+  })
+  await request('/api/agents', {
+    method: 'POST', status: 201, body: { name: '応答時の定義', backend: 'api', system_prompt: 'Compose の検証' },
+  })
+  await request('/api/groups', { method: 'POST', status: 201 })
+  const [folder] = await request('/api/library')
+  assert.match(folder.name, /^新しいチャットフォルダ\d{8}$/)
+  const settings = await request('/api/agents')
+  assert.equal(settings.connections[0].secret, undefined)
+  const first = await submit(settings, firstPrompt, null, null)
+  assert.equal(requests.filter(body => !body.max_output_tokens).length, 1)
+  await request('/api/order', {
+    method: 'POST', status: 204, body: { id: first.session_id, group_id: folder.id, before: null },
+  })
+  const library = await libraryWithSummary(first.session_id)
+  assert.equal(library.find(item => item.id === first.session_id).group_id, folder.id)
+  const second = await submit(settings, '元の続き', first.session_id, first.turn_id)
+  const fork = await submit(settings, branchPrompt, first.session_id, first.turn_id)
+  assert.deepEqual(requests.at(-1).input.map(message => message.content), [firstPrompt, responseText, branchPrompt])
+  const failed = await submit(settings, '失敗するリクエスト', first.session_id, fork.turn_id, 'error')
+  const history = await request(`/api/sessions/${first.session_id}`)
+  assert.deepEqual(history.turns.map(turn => [turn.id, turn.parent_id]), [
+    [first.turn_id, null], [second.turn_id, first.turn_id], [fork.turn_id, first.turn_id], [failed.turn_id, fork.turn_id],
+  ])
+  const search = (q, mode = 'fuzzy') => request(`/api/search?${new URLSearchParams({ q, mode })}`)
+  assert.equal((await search('_\n1', 'exact'))[0].id, first.turn_id)
+  const [hit] = await search('abc123%　が')
+  assert.deepEqual(hit.parts.filter(part => part.matched).map(part => part.text), ['ｶﾞ', 'ＡＢＣ１２３％'])
+  assert.equal((await search('途中の回答 別の分岐')).length, 0)
+  await request(`/api/agents/${settings.agents[0].id}`, {
+    method: 'PATCH', status: 204, body: { name: '変更後の定義', backend: 'api', system_prompt: '' },
+  })
+  await request('/api/account', { method: 'PATCH', body: { email, password: `${password}-changed` } })
+  await request('/api/logout', { method: 'POST' })
+  await request('/api/library', { status: 401 })
+}
+
+async function verifyPersistence() {
+  await request('/api/login', { method: 'POST', body: { email, password }, status: 401 })
+  await request('/api/login', { method: 'POST', body: { email, password: `${password}-changed` } })
+  const library = await request('/api/library')
+  const session = library.find(item => !item.is_group)
+  assert.equal(session.name, summary)
+  const { turns } = await request(`/api/sessions/${session.id}`)
+  assert.equal(turns.length, 4)
+  assert.equal(turns[0].agent.name, '応答時の定義')
+  const settings = await request('/api/agents')
+  assert.equal(settings.agents[0].name, '変更後の定義')
+  assert.equal(settings.connections[0].models[0], 'verification-model')
+  await submit(settings, '再起動後の確認', session.id, turns[1].id)
+  await request(`/api/groups/${session.group_id}`, { method: 'DELETE', status: 204 })
+  assert.equal((await request('/api/library'))[0].group_id, null)
+  await request(`/api/sessions/${session.id}`, { method: 'DELETE', status: 204 })
+  assert.deepEqual(await request('/api/search?mode=fuzzy&q=abc123%25'), [])
+}
+
+const mock = createServer((request, response) => {
+  mockResponses(request, response).catch(error => {
+    console.error(error)
+    response.destroy(error)
+  })
+})
+mock.listen(8090, '0.0.0.0')
+await once(mock, 'listening')
+try {
+  await awaitReady()
+  if (process.argv[2] === 'persistence') {
+    await verifyPersistence()
+    console.log('PASS: credentials, connection key, history and branches after restart')
+  } else {
+    await login()
+    await verifyChat()
+    console.log('PASS: production bundle, login, streaming Responses API, retry, branching, search and failure handling')
+  }
+} finally {
+  mock.close()
+}

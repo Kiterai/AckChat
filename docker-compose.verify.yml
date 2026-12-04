@@ -1,0 +1,20 @@
+services:
+  app:
+    environment:
+      USER_EMAIL: verify@example.com
+      USER_PASSWORD: ackchat-compose-verification
+      ALLOWED_API_BASES: http://verify:8090/v1
+      COOKIE_SECURE: "false"
+      TZ: Asia/Tokyo
+    ports: !reset []
+  rust-tests:
+    profiles: [verify]
+    build:
+      context: .
+      target: rust-tests
+    network_mode: none
+  verify:
+    profiles: [verify]
+    build:
+      context: .
+      target: verification
