@@ -1,0 +1,510 @@
+<script setup>
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { api } from './api'
+import Icon from './Icon.vue'
+import Modal from './Modal.vue'
+import Search from './Search.vue'
+import Settings from './Settings.vue'
+import { indexThread, latestLeaf, threadPath } from './thread'
+
+const email = ref('')
+const ready = ref(false)
+const credentials = ref({ email: '', password: '' })
+const error = ref('')
+const items = ref([])
+const settings = ref({ agents: [], connections: [], recent: [] })
+const session = ref(null)
+const turns = ref([])
+const leaf = ref(null)
+const branch = ref(null)
+const expanded = ref(null)
+const draft = ref('')
+const composer = ref(null)
+const historyElement = ref(null)
+const ctrl = ref(false)
+const pending = ref(false)
+const agentId = ref('')
+const modelId = ref('')
+const effort = ref('default')
+const modal = ref('')
+const filter = ref('')
+const detail = ref(null)
+const context = ref(null)
+const rename = ref(null)
+const dragging = ref(null)
+const left = ref(false)
+const right = ref(false)
+const rightWidth = ref(300)
+const dark = ref(localStorage.getItem('ackchat-theme') === 'dark')
+let source
+let selection = 0
+let retry
+let touch
+let titleRefresh
+
+const tree = computed(() => indexThread(turns.value))
+const path = computed(() => threadPath(tree.value, leaf.value))
+const running = computed(() => turns.value.some(turn => turn.state === 'running'))
+const branchOrdinal = computed(() => tree.value.byId.get(branch.value)?.ordinal ?? Infinity)
+const title = computed(() => items.value.find(item => item.id === session.value)?.name ?? '新規チャット')
+const topItems = computed(() => items.value.filter(item => !item.group_id))
+const apiAgents = computed(() => settings.value.agents.filter(agent => agent.backend === 'api'))
+const agent = computed(() => apiAgents.value.find(item => item.id === agentId.value) ?? apiAgents.value[0])
+const models = computed(() => settings.value.connections.flatMap(connection => connection.models.map(name => ({
+  id: `${connection.id}:${name}`, name, connection,
+}))))
+const model = computed(() => models.value.find(item => item.id === modelId.value) ?? models.value[0])
+const efforts = computed(() => model.value?.connection.kind === 'responses'
+  && ['gpt-5', 'gpt-5-mini', 'gpt-5-nano'].includes(model.value.name)
+  ? ['default', 'minimal', 'low', 'medium', 'high'] : ['default'])
+const choices = computed(() => modal.value === 'agent' ? apiAgents.value : models.value)
+const recentChoices = computed(() => {
+  const ids = settings.value.recent
+    .filter(row => modal.value === 'agent' || row.agent_id === agent.value?.id)
+    .map(row => modal.value === 'agent' ? row.agent_id : `${row.connection_id}:${row.model}`)
+  return [...new Set(ids)].map(id => choices.value.find(item => item.id === id)).filter(Boolean).slice(0, 5)
+})
+const shownChoices = computed(() => choices.value.filter(item => item.name.includes(filter.value))
+  .sort((a, b) => a.name.localeCompare(b.name)))
+const unavailable = computed(() => running.value || pending.value || !agent.value || !model.value)
+
+watch(dark, value => {
+  document.documentElement.dataset.theme = value ? 'dark' : 'light'
+  localStorage.setItem('ackchat-theme', value ? 'dark' : 'light')
+}, { immediate: true })
+watch(efforts, list => {
+  if (!list.includes(effort.value)) effort.value = 'default'
+})
+
+function report(failure) {
+  if (failure.status === 401) clearAccount()
+  error.value = failure.message
+}
+
+async function reloadLibrary() {
+  items.value = await api('/library')
+}
+
+async function reloadSettings() {
+  settings.value = await api('/agents')
+}
+
+async function initialize() {
+  try {
+    const account = await api('/account')
+    email.value = account.email
+    await Promise.all([reloadLibrary(), reloadSettings()])
+  } catch (failure) {
+    if (failure.status !== 401) report(failure)
+  } finally {
+    ready.value = true
+  }
+}
+
+async function login() {
+  pending.value = true
+  error.value = ''
+  try {
+    const account = await api('/login', 'POST', credentials.value)
+    email.value = account.email
+    credentials.value.password = ''
+    await Promise.all([reloadLibrary(), reloadSettings()])
+  } catch (failure) {
+    report(failure)
+  } finally {
+    pending.value = false
+  }
+}
+
+function clearAccount() {
+  resetChat()
+  email.value = ''
+  modal.value = ''
+  settings.value = { agents: [], connections: [], recent: [] }
+  items.value = []
+  agentId.value = ''
+  modelId.value = ''
+  effort.value = 'default'
+}
+
+function resetChat() {
+  selection++
+  source?.close()
+  clearTimeout(titleRefresh)
+  session.value = null
+  turns.value = []
+  leaf.value = null
+  branch.value = null
+  expanded.value = null
+  draft.value = ''
+  error.value = ''
+  retry = null
+  left.value = false
+  right.value = false
+}
+
+async function scrollTo(id, role = 'user') {
+  await nextTick()
+  if (id) {
+    document.getElementById(`${role}-${id}`)?.scrollIntoView({ block: 'start' })
+  } else if (historyElement.value) {
+    historyElement.value.scrollTop = historyElement.value.scrollHeight
+  }
+}
+
+async function openSession(id, target, role) {
+  const request = ++selection
+  source?.close()
+  clearTimeout(titleRefresh)
+  try {
+    const data = await api(`/sessions/${id}`)
+    if (request !== selection) return
+    if (session.value !== id) {
+      draft.value = ''
+      retry = null
+    }
+    session.value = id
+    turns.value = data.turns
+    branch.value = null
+    expanded.value = null
+    leaf.value = latestLeaf(tree.value, target ?? null)
+    left.value = false
+    modal.value = ''
+    const active = turns.value.find(turn => turn.state === 'running')
+    if (active) follow(active.id, request)
+    await scrollTo(role ? target : null, role)
+  } catch (failure) {
+    if (request === selection) report(failure)
+  }
+}
+
+function follow(id, request) {
+  const stream = new EventSource(`/api/turns/${id}/stream`)
+  source = stream
+  stream.onmessage = async event => {
+    if (request !== selection) return stream.close()
+    const update = JSON.parse(event.data)
+    const turn = turns.value.find(item => item.id === id)
+    const scroller = historyElement.value
+    const atEnd = scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80
+    if (turn) Object.assign(turn, update)
+    if (atEnd) scrollTo()
+    if (update.state !== 'running') {
+      stream.close()
+      try {
+        await Promise.all([reloadLibrary(), reloadSettings()])
+        if (request === selection && update.state === 'done') {
+          titleRefresh = setTimeout(() => reloadLibrary().catch(report), 2500)
+        }
+      } catch (failure) {
+        report(failure)
+      }
+    }
+  }
+}
+
+async function send() {
+  if (unavailable.value || !draft.value.trim()) return
+  pending.value = true
+  error.value = ''
+  const request = selection
+  const parent = branch.value ? tree.value.byId.get(branch.value).parent_id : leaf.value
+  const message = {
+    session_id: session.value, parent_id: parent, prompt: draft.value, agent_id: agent.value.id,
+    connection_id: model.value.connection.id, model: model.value.name, effort: effort.value, access: 'none',
+  }
+  const signature = JSON.stringify(message)
+  if (retry?.signature !== signature) retry = { signature, id: crypto.randomUUID?.() ?? uuid() }
+  try {
+    const result = await api('/turns', 'POST', { ...message, id: retry.id })
+    if (selection !== request) return
+    retry = null
+    if (draft.value === message.prompt) draft.value = ''
+    await openSession(result.session_id, result.turn_id)
+    await reloadLibrary()
+  } catch (failure) {
+    if (selection === request) report(failure)
+  } finally {
+    pending.value = false
+  }
+}
+
+function uuid() {
+  // randomUUID is restricted to secure contexts; getRandomValues also works on self-hosted HTTP.
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const value = [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')
+  return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`
+}
+
+function prepare(turn) {
+  if (unavailable.value) return
+  if (draft.value && draft.value !== turn.prompt && !confirm('下書きを置き換えて分岐を準備しますか？')) return
+  branch.value = turn.id
+  draft.value = turn.prompt
+  composer.value?.focus()
+}
+
+function selectTurn(turn, longest = false) {
+  const target = longest ? tree.value.longest.get(turn.id).leaf.id : latestLeaf(tree.value, turn.id)
+  leaf.value = target
+  branch.value = null
+  expanded.value = null
+  scrollTo(turn.id)
+}
+
+function version(turn, step) {
+  const siblings = versions(turn)
+  selectTurn(siblings[siblings.findIndex(item => item.id === turn.id) + step])
+}
+
+function versions(turn) {
+  return tree.value.children.get(turn.parent_id) ?? []
+}
+
+function choose(item) {
+  if (modal.value === 'agent') agentId.value = item.id
+  else modelId.value = item.id
+  modal.value = ''
+}
+
+async function libraryAction(path, method, data) {
+  try {
+    await api(path, method, data)
+    await reloadLibrary()
+    return true
+  } catch (failure) {
+    report(failure)
+    return false
+  }
+}
+
+function editContext(event, item) {
+  context.value = { item, x: Math.min(innerWidth - 155, event.clientX), y: Math.min(innerHeight - 115, event.clientY) }
+}
+
+function beginRename(item) {
+  context.value = null
+  rename.value = { id: item.id, name: item.name }
+  nextTick(() => document.querySelector('.rename-input')?.select())
+}
+
+function itemPath(item) {
+  return `/${item.is_group ? 'groups' : 'sessions'}/${item.id}`
+}
+
+async function saveName(item) {
+  if (!rename.value) return
+  const name = rename.value.name
+  rename.value = null
+  if (name.trim() && name !== item.name) await libraryAction(itemPath(item), 'PATCH', { name })
+}
+
+async function removeItem(item) {
+  context.value = null
+  const note = item.is_group ? '中のチャットはフォルダの外に移動します。' : 'すべての分岐が削除されます。'
+  if (!confirm(`「${item.name}」を削除しますか？ ${note}`)) return
+  if (await libraryAction(itemPath(item), 'DELETE') && item.id === session.value) resetChat()
+}
+
+function startDrag(event, item) {
+  dragging.value = item
+  event.dataTransfer.setData('text/plain', item.id)
+  event.dataTransfer.effectAllowed = 'move'
+}
+
+function drop(group, before = null) {
+  const item = dragging.value
+  dragging.value = null
+  if (item && item.id !== before && !(group && item.is_group)) {
+    libraryAction('/order', 'POST', { id: item.id, group_id: group, before })
+  }
+}
+
+function dropOn(event, target) {
+  const bounds = event.currentTarget.getBoundingClientRect()
+  const relativeY = (event.clientY - bounds.top) / bounds.height
+  if (target.is_group && !dragging.value?.is_group && relativeY > 0.2 && relativeY < 0.8) {
+    drop(target.id)
+  } else {
+    const siblings = items.value.filter(item => item.group_id === target.group_id && item.id !== dragging.value?.id)
+    const before = relativeY < 0.5 ? target.id : siblings[siblings.findIndex(item => item.id === target.id) + 1]?.id
+    drop(target.group_id, before ?? null)
+  }
+}
+
+function swipeStart(event) {
+  touch = { x: event.touches[0].clientX, y: event.touches[0].clientY }
+}
+
+function swipeEnd(event) {
+  if (!touch || !matchMedia('(max-width: 700px)').matches) return
+  const { clientX, clientY } = event.changedTouches[0]
+  const dx = clientX - touch.x
+  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(clientY - touch.y) * 1.5) {
+    if (left.value && dx < 0) left.value = false
+    else if (right.value && dx > 0) right.value = false
+    else if (touch.x < 40 && dx > 0) { left.value = true; right.value = false }
+    else if (touch.x > innerWidth - 40 && dx < 0 && session.value) { right.value = true; left.value = false }
+  }
+  touch = null
+}
+
+function resize(event) {
+  const handle = event.currentTarget
+  handle.setPointerCapture(event.pointerId)
+  handle.onpointermove = move => {
+    rightWidth.value = Math.max(210, Math.min(innerWidth * 0.5, innerWidth - move.clientX))
+  }
+  handle.onlostpointercapture = () => { handle.onpointermove = null }
+}
+
+onMounted(initialize)
+onUnmounted(() => { source?.close(); clearTimeout(titleRefresh) })
+</script>
+
+<template>
+  <main v-if="!ready || !email" class="login">
+    <h1>AckChat</h1>
+    <form v-if="ready" @submit.prevent="login">
+      <label>メールアドレス <input v-model="credentials.email" type="email" autocomplete="username" required></label>
+      <label>パスワード <input v-model="credentials.password" type="password" autocomplete="current-password" required></label>
+      <button :disabled="pending">ログイン</button>
+      <p v-if="error" class="error" role="alert">{{ error }}</p>
+    </form>
+  </main>
+  <div v-else class="workspace" :class="{ 'has-tree': right }" :style="{ '--tree-width': `${rightWidth}px` }"
+    @click="context = null" @keydown.esc="context = null" @touchstart.passive="swipeStart" @touchend.passive="swipeEnd">
+    <button v-if="left || right" class="drawer-backdrop" aria-label="サイドバーを閉じる" @click="left = right = false"></button>
+    <aside class="library" :class="{ open: left }">
+      <header>
+        <div class="bar"><h1>AckChat</h1><button class="icon-button" :aria-label="dark ? 'ライトモード' : 'ダークモード'" @click="dark = !dark"><Icon :name="dark ? 'sun' : 'moon'" /></button></div>
+        <button class="nav-button" @click="resetChat"><Icon name="edit" /> 新規チャット</button>
+        <button class="nav-button" @click="libraryAction('/groups', 'POST')"><Icon name="folder" /> 新規チャットフォルダ</button>
+        <button class="nav-button" @click="modal = 'search'"><Icon name="search" /> 検索</button>
+      </header>
+      <nav class="library-list" aria-label="チャット一覧" @dragover.prevent @drop.self.prevent="drop(null)">
+        <template v-for="top in topItems" :key="top.id">
+          <div v-for="item in (top.is_group ? [top, ...items.filter(child => child.group_id === top.id)] : [top])" :key="item.id"
+            class="library-row" :class="{ child: item.group_id, active: item.id === session }"
+            :draggable="rename?.id !== item.id" @dragstart="startDrag($event, item)" @dragend="dragging = null"
+            @dragover.prevent @drop.stop.prevent="dropOn($event, item)" @contextmenu.prevent="editContext($event, item)">
+            <input v-if="rename?.id === item.id" v-model="rename.name" maxlength="160" class="rename-input" aria-label="名前"
+              @blur="saveName(item)" @keydown.enter.prevent="saveName(item)" @keydown.esc.stop="rename = null">
+            <div v-else-if="item.is_group" class="library-name"><Icon name="folder" /><span>{{ item.name }}</span></div>
+            <button v-else class="library-name" @click="openSession(item.id)"><span>{{ item.name }}</span></button>
+            <button v-if="rename?.id !== item.id" class="row-menu" :aria-label="`${item.name} の操作`" @click.stop="editContext($event, item)">⋯</button>
+          </div>
+        </template>
+        <div class="drop-end" @dragover.prevent @drop.stop.prevent="drop(null)"></div>
+      </nav>
+      <footer class="bar"><span class="email" :title="email">{{ email }}</span><button class="icon-button" aria-label="設定" @click="modal = 'settings'"><Icon name="settings" /></button></footer>
+    </aside>
+
+    <main class="chat">
+      <header class="chat-header">
+        <button class="icon-button mobile-menu" aria-label="チャット一覧" @click="left = !left; right = false"><Icon name="menu" /></button>
+        <strong>{{ title }}</strong>
+        <button v-if="session" class="icon-button tree-toggle" aria-label="分岐ツリー" :aria-expanded="right" @click="right = !right; left = false"><Icon name="tree" /></button>
+      </header>
+      <div ref="historyElement" class="history">
+        <div class="transcript">
+          <article v-for="turn in path" :key="turn.id" :class="{ faint: turn.ordinal >= branchOrdinal }">
+            <div :id="`user-${turn.id}`" class="user-message">
+              <button class="bubble" :disabled="unavailable" @click="prepare(turn)">{{ turn.prompt }}</button>
+              <div v-if="versions(turn).length > 1" class="versions">
+                <button aria-label="前のバージョン" :disabled="versions(turn)[0].id === turn.id" @click="version(turn, -1)">‹</button>
+                {{ versions(turn).findIndex(item => item.id === turn.id) + 1 }} / {{ versions(turn).length }}
+                <button aria-label="次のバージョン" :disabled="versions(turn).at(-1).id === turn.id" @click="version(turn, 1)">›</button>
+              </div>
+            </div>
+            <div :id="`assistant-${turn.id}`" class="answer">
+              <div v-if="turn.answer" class="message-text">{{ turn.answer }}</div>
+              <div v-if="turn.state === 'running'" class="typing" role="status" aria-label="回答生成中"><span>・</span><span>・</span><span>・</span></div>
+              <p v-if="turn.error" class="error" role="alert">{{ turn.error }}</p>
+              <div class="metadata">
+                <span>{{ turn.agent.name }}</span><span>{{ turn.model }}</span>
+                <span>{{ turn.effort === 'default' ? 'Default' : turn.effort }}</span>
+                <button @click="detail = turn.agent; modal = 'detail'">詳細</button>
+                <span v-if="turn.elapsed_ms !== null">{{ (turn.elapsed_ms / 1000).toFixed(1) }}秒</span>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+      <div class="compose-area">
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+        <p v-if="!agent || !model" class="muted">設定で API エージェントとモデル接続を追加すると送信できます。</p>
+        <form class="composer" :class="{ disabled: unavailable }" @submit.prevent="send">
+          <div class="compose-top">
+            <label>過去のセッションへのアクセス
+              <select :disabled="unavailable" aria-label="過去のセッションへのアクセス">
+                <option>なし</option><option disabled>セッショングループ内</option><option disabled>全て</option>
+              </select>
+            </label>
+            <button v-if="branch" type="button" @click="branch = null">分岐準備を取消</button>
+            <span v-if="ctrl" class="muted shortcut">+Enterで送信</span>
+          </div>
+          <textarea ref="composer" v-model="draft" :disabled="unavailable" rows="3" maxlength="32000" aria-label="メッセージ" placeholder="メッセージを入力..."
+            @keydown="ctrl = $event.ctrlKey" @keyup="ctrl = $event.ctrlKey" @blur="ctrl = false"
+            @keydown.ctrl.enter.exact="!$event.isComposing && ($event.preventDefault(), send())"></textarea>
+          <div class="compose-controls">
+            <button type="button" :disabled="unavailable" @click="filter = ''; modal = 'agent'">{{ agent?.name ?? 'エージェント' }} <Icon name="down" /></button>
+            <button type="button" :disabled="unavailable" @click="filter = ''; modal = 'model'">{{ model?.name ?? 'モデル' }} <Icon name="down" /></button>
+            <details class="effort">
+              <summary :aria-disabled="unavailable" @click="unavailable && $event.preventDefault()">{{ effort === 'default' ? 'Default' : effort }} <Icon name="down" /></summary>
+              <div>
+                <button v-for="value in efforts" :key="value" type="button" :disabled="unavailable"
+                  @click="effort = value; $event.currentTarget.closest('details').open = false">{{ value === 'default' ? 'Default' : value }}</button>
+              </div>
+            </details>
+            <button class="icon-button send" :disabled="unavailable || !draft.trim()" aria-label="送信"><Icon name="send" /></button>
+          </div>
+        </form>
+      </div>
+    </main>
+
+    <aside v-if="right" class="tree-sidebar open">
+      <div class="resize-handle" aria-hidden="true" @pointerdown="resize"></div>
+      <header class="bar"><strong>分岐ツリー</strong><button class="icon-button" aria-label="ツリーを閉じる" @click="right = false">×</button></header>
+      <nav class="tree-list" aria-label="分岐">
+        <template v-for="turn in path" :key="turn.id">
+          <div class="tree-row">
+            <button class="tree-text" :title="turn.prompt" @click="scrollTo(turn.id)">{{ turn.prompt }}</button>
+            <button v-if="versions(turn).length > 1" class="tree-count" :aria-expanded="expanded === turn.id"
+              @click="expanded = expanded === turn.id ? null : turn.id">+他{{ versions(turn).length - 1 }}件の分岐</button>
+          </div>
+          <div v-for="alternative in (expanded === turn.id ? versions(turn) : [])" :key="alternative.id" class="tree-row alternative">
+            <button class="tree-text" :title="alternative.prompt" @click="selectTurn(alternative)">{{ alternative.prompt }}</button>
+            <button class="tree-count" @click="selectTurn(alternative, true)">以降{{ tree.longest.get(alternative.id).length }}件の会話</button>
+          </div>
+        </template>
+      </nav>
+    </aside>
+
+    <div v-if="context" class="context" :style="{ left: `${context.x}px`, top: `${context.y}px` }" @click.stop>
+      <button @click="beginRename(context.item)">名前を変更</button><button @click="removeItem(context.item)">削除</button>
+    </div>
+    <Modal v-if="modal" :key="modal" :title="{ settings: '設定', search: '検索', detail: 'エージェント定義の詳細', agent: 'エージェントを選択', model: 'モデルを選択' }[modal]"
+      @close="modal = ''">
+      <Settings v-if="modal === 'settings'" :email="email" :agents="settings.agents" :connections="settings.connections"
+        :reload="reloadSettings" @account="email = $event" @logout="clearAccount" />
+      <Search v-else-if="modal === 'search'" @select="openSession($event.session_id, $event.id, $event.role)" />
+      <dl v-else-if="modal === 'detail'">
+        <dt>表示名</dt><dd>{{ detail.name }}</dd><dt>バックエンド</dt><dd>{{ detail.backend }}</dd>
+        <dt>システムプロンプト</dt><dd class="message-text">{{ detail.system_prompt }}</dd>
+      </dl>
+      <template v-else>
+        <label class="picker-search"><Icon name="search" /><input v-model="filter" autofocus placeholder="検索..." aria-label="絞り込み"></label>
+        <template v-if="!filter && recentChoices.length">
+          <h3>最近使用した{{ modal === 'agent' ? 'エージェント' : 'モデル' }}</h3>
+          <button v-for="item in recentChoices" :key="item.id" class="picker-item" @click="choose(item)">{{ item.name }} <small v-if="item.connection">{{ item.connection.base }}</small></button>
+          <hr>
+        </template>
+        <button v-for="item in shownChoices" :key="item.id" class="picker-item" @click="choose(item)">{{ item.name }} <small v-if="item.connection">{{ item.connection.base }}</small></button>
+        <p v-if="!shownChoices.length" class="muted">利用できる項目がありません。</p>
+      </template>
+    </Modal>
+  </div>
+</template>

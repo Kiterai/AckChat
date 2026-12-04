@@ -1,0 +1,161 @@
+<script setup>
+import { computed, ref } from 'vue'
+import { api } from './api'
+
+const props = defineProps({ email: String, agents: Array, connections: Array, reload: Function })
+const emit = defineEmits(['account', 'logout'])
+const tabs = ['エージェント定義', 'モデル接続設定', 'エージェント接続設定', 'ユーザ設定']
+const backends = { codex: 'Codex CLI', claude: 'Claude Code CLI', gemini: 'Gemini CLI', opencode: 'OpenCode CLI' }
+const tab = ref(0)
+const error = ref('')
+const busy = ref(false)
+const agent = ref(blankAgent())
+const account = ref({ email: props.email, password: '', confirmation: '' })
+const compatibility = ref({ base: '', key: '', models: '' })
+const anthropic = ref({ base: '', key: '', models: '' })
+const mode = computed({
+  get: () => agent.value.backend === 'api' ? 'api' : 'cli',
+  set: value => { agent.value.backend = value === 'api' ? 'api' : 'codex' },
+})
+
+function blankAgent() {
+  return { id: null, name: '', backend: 'api', system_prompt: '' }
+}
+
+async function action(operation) {
+  busy.value = true
+  error.value = ''
+  try {
+    await operation()
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    busy.value = false
+  }
+}
+
+function saveAgent() {
+  action(async () => {
+    const { id, name, backend, system_prompt } = agent.value
+    await api(id ? `/agents/${id}` : '/agents', id ? 'PATCH' : 'POST', {
+      name, backend, system_prompt: backend === 'api' ? system_prompt : '',
+    })
+    await props.reload()
+    agent.value = blankAgent()
+  })
+}
+
+function removeAgent(item) {
+  if (!confirm(`「${item.name}」を削除しますか？`)) return
+  action(async () => {
+    await api(`/agents/${item.id}`, 'DELETE')
+    await props.reload()
+    if (agent.value.id === item.id) agent.value = blankAgent()
+  })
+}
+
+function saveConnection(kind, form) {
+  action(async () => {
+    await api('/connections', 'POST', {
+      kind, base: form.base, key: form.key.trim(), models: form.models.split(/[\s,]+/),
+    })
+    form.key = ''
+    await props.reload()
+  })
+}
+
+function removeConnection(item) {
+  if (!confirm(`${item.base} の接続を削除しますか？`)) return
+  action(async () => {
+    await api(`/connections/${item.id}`, 'DELETE')
+    await props.reload()
+  })
+}
+
+function saveAccount() {
+  action(async () => {
+    if (account.value.password !== account.value.confirmation) throw new Error('パスワードの確認が一致しません')
+    const result = await api('/account', 'PATCH', {
+      email: account.value.email, password: account.value.password,
+    })
+    account.value = { email: result.email, password: '', confirmation: '' }
+    emit('account', result.email)
+  })
+}
+</script>
+
+<template>
+  <div class="settings">
+    <nav aria-label="設定項目">
+      <button v-for="(name, index) in tabs" :key="name" :aria-pressed="tab === index" @click="tab = index; error = ''">{{ name }}</button>
+    </nav>
+    <section class="settings-content">
+      <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <template v-if="tab === 0">
+        <h3>定義済みのエージェント</h3>
+        <table>
+          <tbody>
+            <tr v-for="item in agents" :key="item.id">
+              <td>{{ item.name }}</td>
+              <td><button @click="agent = { ...item }">編集</button></td>
+              <td><button :disabled="busy" @click="removeAgent(item)">削除</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <button @click="agent = blankAgent()">+新規エージェント</button>
+        <hr>
+        <form @submit.prevent="saveAgent">
+          <label>表示名 <input v-model="agent.name" required maxlength="120"></label>
+          <label>バックエンド
+            <select v-model="mode"><option value="cli">CLIバックエンド</option><option value="api">APIバックエンド</option></select>
+          </label>
+          <label v-if="mode === 'cli'">使用エージェント
+            <select v-model="agent.backend"><option v-for="(name, id) in backends" :key="id" :value="id">{{ name }}</option></select>
+          </label>
+          <label v-else>システムプロンプト <textarea v-model="agent.system_prompt" rows="4"></textarea></label>
+          <button :disabled="busy">{{ agent.id ? '適用' : '+追加' }}</button>
+        </form>
+      </template>
+      <template v-else-if="tab === 1">
+        <h3>接続済み</h3>
+        <ul class="connections">
+          <li v-for="item in connections" :key="item.id">
+            <span>{{ item.base }}<br><small>{{ item.models.join(', ') }}</small></span>
+            <button :disabled="busy" @click="removeConnection(item)">削除</button>
+          </li>
+        </ul>
+        <h3>接続の追加</h3>
+        <h4>OpenAI OAuth</h4>
+        <button disabled>Sign in with ChatGPT</button>
+        <h4>Anthropic</h4>
+        <form @submit.prevent="saveConnection('anthropic', anthropic)">
+          <input v-model="anthropic.key" type="password" placeholder="APIキー" aria-label="Anthropic APIキー" required>
+          <input v-model="anthropic.models" placeholder="モデル ID（複数指定可）" aria-label="Anthropic モデル ID" required>
+          <button :disabled="busy">+追加</button>
+        </form>
+        <h4>OpenAI互換API</h4>
+        <form @submit.prevent="saveConnection('responses', compatibility)">
+          <input v-model="compatibility.base" type="url" placeholder="base URL" aria-label="base URL" required>
+          <input v-model="compatibility.key" type="password" placeholder="APIキー" aria-label="OpenAI互換APIキー" required>
+          <input v-model="compatibility.models" placeholder="モデル ID（複数指定可）" aria-label="OpenAI互換 モデル ID" required>
+          <button :disabled="busy">+追加</button>
+        </form>
+      </template>
+      <template v-else-if="tab === 2">
+        <p class="muted">CLI の接続は準備中です。</p>
+        <h4>Codex</h4>
+        <button disabled>+ChatGPT Subscription</button>
+        <h4>Claude Code</h4>
+        <button disabled>+Claude Subscription</button>
+        <button disabled>+Anthropic Console</button>
+      </template>
+      <form v-else @submit.prevent="saveAccount">
+        <label>メールアドレス <input v-model="account.email" type="email" required></label>
+        <label>パスワード <input v-model="account.password" type="password" minlength="8" autocomplete="new-password"></label>
+        <label>パスワード(確認) <input v-model="account.confirmation" type="password" autocomplete="new-password"></label>
+        <button :disabled="busy">適用</button>
+        <button type="button" :disabled="busy" @click="action(async () => { await api('/logout', 'POST'); emit('logout') })">ログアウト</button>
+      </form>
+    </section>
+  </div>
+</template>
