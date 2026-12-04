@@ -115,20 +115,20 @@ fn normalize(text: &str) -> (String, Vec<Range<usize>>) {
         if ('\u{3041}'..='\u{3096}').contains(&kana) || matches!(kana, 'ゝ' | 'ゞ') {
             kana = char::from_u32(kana as u32 + 0x60).unwrap();
         }
-        if ('ァ'..='ヺ').contains(&kana) || kana == 'ヽ' {
-            if let Some(&(mark_start, mark)) = source.peek() {
-                let mapped = match mark {
-                    '\u{ff9e}' | '\u{3099}' => '\u{3099}',
-                    '\u{ff9f}' | '\u{309a}' => '\u{309a}',
-                    _ => mark,
-                };
-                if matches!(mapped, '\u{3099}' | '\u{309a}')
-                    && let Some(composed) = unicode_normalization::char::compose(kana, mapped)
-                {
-                    source.next();
-                    kana = composed;
-                    end = mark_start + mark.len_utf8();
-                }
+        if (('ァ'..='ヺ').contains(&kana) || kana == 'ヽ')
+            && let Some(&(mark_start, mark)) = source.peek()
+        {
+            let mapped = match mark {
+                '\u{ff9e}' | '\u{3099}' => '\u{3099}',
+                '\u{ff9f}' | '\u{309a}' => '\u{309a}',
+                _ => mark,
+            };
+            if matches!(mapped, '\u{3099}' | '\u{309a}')
+                && let Some(composed) = unicode_normalization::char::compose(kana, mapped)
+            {
+                source.next();
+                kana = composed;
+                end = mark_start + mark.len_utf8();
             }
         }
         if ('\u{ff01}'..='\u{ff5e}').contains(&kana) {

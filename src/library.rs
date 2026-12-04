@@ -143,17 +143,16 @@ pub async fn reorder(State(app): State<App>, Json(input): Json<Move>) -> Result<
             .bind(input.id)
             .fetch_one(&mut *tx)
             .await?;
-    if let Some(group) = input.group_id {
-        if is_group
+    if let Some(group) = input.group_id
+        && (is_group
             || !sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS (SELECT 1 FROM session_groups WHERE id = $1)",
             )
             .bind(group)
             .fetch_one(&mut *tx)
-            .await?
-        {
-            return Err(Error::bad("移動先が無効です"));
-        }
+            .await?)
+    {
+        return Err(Error::bad("移動先が無効です"));
     }
     if !is_group
         && sqlx::query("UPDATE sessions SET group_id = $2 WHERE id = $1")
