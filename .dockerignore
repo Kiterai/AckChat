@@ -1,0 +1,7 @@
+.git
+.agent-config
+.env
+connection.key
+target
+web/node_modules
+web/dist
