@@ -163,7 +163,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             ServeDir::new(web_root).not_found_service(ServeFile::new(index))
         })
         .with_state(app);
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+    let address = std::env::var("LISTEN_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
+    let listener = tokio::net::TcpListener::bind(address).await?;
     axum::serve(listener, router).await?;
     Ok(())
 }

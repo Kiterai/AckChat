@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 ackchat && mkdir /data && chown ackchat /data
 WORKDIR /app
-ENV WEB_ROOT=/app/web
+ENV WEB_ROOT=/app/web LISTEN_ADDR=0.0.0.0:8080
 COPY --from=server /build/target/release/ackchat /usr/local/bin/ackchat
 COPY --from=web /build/dist/ web/
 USER ackchat
