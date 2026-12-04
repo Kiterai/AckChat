@@ -1,0 +1,232 @@
+use crate::{App, Error, Result};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use chacha20poly1305::{
+    KeyInit, XChaCha20Poly1305, XNonce,
+    aead::{Aead, OsRng, rand_core::RngCore},
+};
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{self, Write},
+};
+use uuid::Uuid;
+
+pub fn load_cipher(path: &str) -> io::Result<XChaCha20Poly1305> {
+    let key = match fs::read(path) {
+        Ok(key) => key,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut key = vec![0; 32];
+            OsRng.fill_bytes(&mut key);
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(path)?;
+            file.write_all(&key)?;
+            file.sync_all()?;
+            key
+        }
+        Err(error) => return Err(error),
+    };
+    XChaCha20Poly1305::new_from_slice(&key)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "接続用の暗号鍵が無効です"))
+}
+
+pub fn parse_base(input: &str) -> Option<Url> {
+    let url = Url::parse(input.trim_end_matches('/')).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then_some(url)
+}
+
+pub fn seal(app: &App, secret: &str) -> Result<Vec<u8>> {
+    let mut nonce = [0; 24];
+    OsRng.fill_bytes(&mut nonce);
+    let encrypted = app
+        .cipher
+        .encrypt(XNonce::from_slice(&nonce), secret.as_bytes())
+        .map_err(|_| {
+            Error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "接続情報を保存できません",
+            )
+        })?;
+    Ok([nonce.as_slice(), encrypted.as_slice()].concat())
+}
+
+pub fn unseal(app: &App, secret: &[u8]) -> Option<String> {
+    let (nonce, encrypted) = secret.split_at_checked(24)?;
+    String::from_utf8(
+        app.cipher
+            .decrypt(XNonce::from_slice(nonce), encrypted)
+            .ok()?,
+    )
+    .ok()
+}
+
+#[derive(Deserialize, Serialize, sqlx::FromRow)]
+pub struct Agent {
+    pub name: String,
+    pub backend: String,
+    pub system_prompt: String,
+}
+
+impl Agent {
+    fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty()
+            || self.name.chars().count() > 120
+            || !matches!(
+                self.backend.as_str(),
+                "api" | "codex" | "claude" | "gemini" | "opencode"
+            )
+        {
+            return Err(Error::bad("エージェント名とバックエンドを確認してください"));
+        }
+        Ok(())
+    }
+}
+
+pub async fn settings(State(app): State<App>) -> Result<Json<Value>> {
+    let agents: Vec<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(a) - 'created_at' FROM agents a ORDER BY created_at, id",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    let connections: Vec<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(c) - 'secret' - 'created_at' FROM connections c ORDER BY created_at, id",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    let recent: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('agent_id', agent->>'id', 'connection_id', connection_id, 'model', model)
+         FROM turns GROUP BY agent->>'id', connection_id, model ORDER BY max(ordinal) DESC")
+        .fetch_all(&app.db).await?;
+    Ok(Json(
+        json!({ "agents": agents, "connections": connections, "recent": recent }),
+    ))
+}
+
+pub async fn create_agent(State(app): State<App>, Json(agent): Json<Agent>) -> Result<StatusCode> {
+    agent.validate()?;
+    sqlx::query("INSERT INTO agents (id, name, backend, system_prompt) VALUES ($1, $2, $3, $4)")
+        .bind(Uuid::new_v4())
+        .bind(agent.name.trim())
+        .bind(agent.backend)
+        .bind(agent.system_prompt)
+        .execute(&app.db)
+        .await?;
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn update_agent(
+    State(app): State<App>,
+    Path(id): Path<Uuid>,
+    Json(agent): Json<Agent>,
+) -> Result<StatusCode> {
+    agent.validate()?;
+    if sqlx::query("UPDATE agents SET name = $2, backend = $3, system_prompt = $4 WHERE id = $1")
+        .bind(id)
+        .bind(agent.name.trim())
+        .bind(agent.backend)
+        .bind(agent.system_prompt)
+        .execute(&app.db)
+        .await?
+        .rows_affected()
+        == 0
+    {
+        return Err(Error::missing());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn remove_agent(State(app): State<App>, Path(id): Path<Uuid>) -> Result<StatusCode> {
+    sqlx::query("DELETE FROM agents WHERE id = $1")
+        .bind(id)
+        .execute(&app.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct ConnectionInput {
+    kind: String,
+    base: String,
+    key: String,
+    models: Vec<String>,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Connection {
+    pub kind: String,
+    pub base: String,
+    pub secret: Vec<u8>,
+    pub models: Vec<String>,
+}
+
+impl Connection {
+    pub fn allowed(&self, app: &App) -> bool {
+        self.kind == "anthropic"
+            || parse_base(&self.base).is_some_and(|base| app.allowed_bases.contains(&base))
+    }
+}
+
+pub async fn create_connection(
+    State(app): State<App>,
+    Json(input): Json<ConnectionInput>,
+) -> Result<StatusCode> {
+    let base = match input.kind.as_str() {
+        "anthropic" => "https://api.anthropic.com/v1".to_owned(),
+        "responses" => parse_base(input.base.trim())
+            .filter(|base| app.allowed_bases.contains(base))
+            .ok_or(Error::bad("設置者が許可した base URL を指定してください"))?
+            .to_string(),
+        _ => return Err(Error::bad("接続の種類が無効です")),
+    };
+    let mut models = Vec::new();
+    for model in &input.models {
+        let model = model.trim().to_owned();
+        if !model.is_empty() && !models.contains(&model) {
+            models.push(model);
+        }
+    }
+    if models.is_empty()
+        || models.len() > 100
+        || models.iter().any(|model| model.len() > 200)
+        || input.key.is_empty()
+        || !input.key.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(Error::bad("APIキーとモデル ID を確認してください"));
+    }
+    sqlx::query(
+        "INSERT INTO connections (id, kind, base, secret, models) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(input.kind)
+    .bind(base)
+    .bind(seal(&app, &input.key)?)
+    .bind(models)
+    .execute(&app.db)
+    .await?;
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn remove_connection(State(app): State<App>, Path(id): Path<Uuid>) -> Result<StatusCode> {
+    sqlx::query("DELETE FROM connections WHERE id = $1")
+        .bind(id)
+        .execute(&app.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}

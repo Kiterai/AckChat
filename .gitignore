@@ -1,0 +1,5 @@
+/.env
+/connection.key
+/target/
+/web/node_modules/
+/web/dist/

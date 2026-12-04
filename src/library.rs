@@ -1,0 +1,196 @@
+use crate::{App, Error, Result};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+pub async fn list(State(app): State<App>) -> Result<Json<Value>> {
+    let items: Vec<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(item) FROM (
+            SELECT id, name, NULL::uuid AS group_id, true AS is_group, position FROM session_groups
+            UNION ALL SELECT id, name, group_id, false, position FROM sessions
+         ) item ORDER BY position, id",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    Ok(Json(json!(items)))
+}
+
+// One ordering transaction at a time, including first sends that create a session.
+pub async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(619701)")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+pub async fn top_position(tx: &mut Transaction<'_, Postgres>) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(max(position), 0) + 1 FROM (
+            SELECT position FROM session_groups UNION ALL SELECT position FROM sessions WHERE group_id IS NULL
+         ) AS top")
+        .fetch_one(&mut **tx).await?)
+}
+
+pub async fn create_group(State(app): State<App>) -> Result<StatusCode> {
+    let mut tx = app.db.begin().await?;
+    lock(&mut tx).await?;
+    let zone = std::env::var("TZ").unwrap_or_else(|_| "UTC".into());
+    let position = top_position(&mut tx).await?;
+    sqlx::query(
+        "INSERT INTO session_groups VALUES ($1, '新しいチャットフォルダ' || to_char(now() AT TIME ZONE $2, 'YYYYMMDD'), $3)")
+        .bind(Uuid::new_v4()).bind(zone).bind(position).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(StatusCode::CREATED)
+}
+
+#[derive(Deserialize)]
+pub struct Name {
+    name: String,
+}
+
+async fn rename(app: &App, id: Uuid, name: &str, query: &str) -> Result<StatusCode> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 160 {
+        return Err(Error::bad("名前は1～160文字で入力してください"));
+    }
+    if sqlx::query(query)
+        .bind(id)
+        .bind(name)
+        .execute(&app.db)
+        .await?
+        .rows_affected()
+        == 0
+    {
+        return Err(Error::missing());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn rename_group(
+    State(app): State<App>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Name>,
+) -> Result<StatusCode> {
+    rename(
+        &app,
+        id,
+        &input.name,
+        "UPDATE session_groups SET name = $2 WHERE id = $1",
+    )
+    .await
+}
+
+pub async fn rename_session(
+    State(app): State<App>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Name>,
+) -> Result<StatusCode> {
+    rename(
+        &app,
+        id,
+        &input.name,
+        "UPDATE sessions SET name = $2, manual_name = true WHERE id = $1",
+    )
+    .await
+}
+
+pub async fn remove_group(State(app): State<App>, Path(id): Path<Uuid>) -> Result<StatusCode> {
+    let mut tx = app.db.begin().await?;
+    lock(&mut tx).await?;
+    let position = top_position(&mut tx).await?;
+    sqlx::query(
+        "WITH moved AS (SELECT id, row_number() OVER (ORDER BY position, id) AS n FROM sessions WHERE group_id = $1)
+         UPDATE sessions SET group_id = NULL, position = $2 + moved.n - 1 FROM moved WHERE sessions.id = moved.id")
+        .bind(id).bind(position).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM session_groups WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn remove_session(State(app): State<App>, Path(id): Path<Uuid>) -> Result<StatusCode> {
+    let mut tx = app.db.begin().await?;
+    lock(&mut tx).await?;
+    sqlx::query("DELETE FROM sessions WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct Move {
+    id: Uuid,
+    group_id: Option<Uuid>,
+    before: Option<Uuid>,
+}
+
+pub async fn reorder(State(app): State<App>, Json(input): Json<Move>) -> Result<StatusCode> {
+    let mut tx = app.db.begin().await?;
+    lock(&mut tx).await?;
+    let is_group: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM session_groups WHERE id = $1)")
+            .bind(input.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if let Some(group) = input.group_id {
+        if is_group
+            || !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM session_groups WHERE id = $1)",
+            )
+            .bind(group)
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            return Err(Error::bad("移動先が無効です"));
+        }
+    }
+    if !is_group
+        && sqlx::query("UPDATE sessions SET group_id = $2 WHERE id = $1")
+            .bind(input.id)
+            .bind(input.group_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            == 0
+    {
+        return Err(Error::missing());
+    }
+    if input.before != Some(input.id) {
+        let mut ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM (
+                SELECT id, position FROM sessions WHERE group_id IS NOT DISTINCT FROM $1
+                UNION ALL SELECT id, position FROM session_groups WHERE $1 IS NULL
+             ) items WHERE id <> $2 ORDER BY position, id",
+        )
+        .bind(input.group_id)
+        .bind(input.id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let index = match input.before {
+            Some(before) => ids
+                .iter()
+                .position(|id| *id == before)
+                .ok_or(Error::bad("移動先が無効です"))?,
+            None => ids.len(),
+        };
+        ids.insert(index, input.id);
+        for table in ["sessions", "session_groups"] {
+            sqlx::query(&format!(
+                "UPDATE {table} SET position = ordering.n FROM unnest($1::uuid[]) WITH ORDINALITY ordering(id, n)
+                 WHERE {table}.id = ordering.id"))
+                .bind(&ids).execute(&mut *tx).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}

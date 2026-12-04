@@ -1,0 +1,164 @@
+mod auth;
+mod chat;
+mod config;
+mod library;
+mod search;
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Request, State},
+    http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{delete, get, patch, post},
+};
+use chacha20poly1305::XChaCha20Poly1305;
+use serde_json::json;
+use sqlx::PgPool;
+use std::{sync::Arc, time::Duration};
+use tower_http::services::{ServeDir, ServeFile};
+
+#[derive(Clone)]
+struct App(Arc<Services>);
+
+struct Services {
+    db: PgPool,
+    http: reqwest::Client,
+    cipher: XChaCha20Poly1305,
+    secure_cookie: bool,
+    allowed_bases: Vec<reqwest::Url>,
+}
+
+impl std::ops::Deref for App {
+    type Target = Services;
+    fn deref(&self) -> &Services {
+        &self.0
+    }
+}
+
+struct Error(StatusCode, &'static str);
+type Result<T> = std::result::Result<T, Error>;
+
+impl Error {
+    fn bad(message: &'static str) -> Self {
+        Self(StatusCode::BAD_REQUEST, message)
+    }
+
+    fn missing() -> Self {
+        Self(StatusCode::NOT_FOUND, "対象が見つかりません")
+    }
+}
+
+impl From<sqlx::Error> for Error {
+    fn from(error: sqlx::Error) -> Self {
+        eprintln!("database: {error}");
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "データベースの処理に失敗しました",
+        )
+    }
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+async fn same_origin(request: Request, next: Next) -> Response {
+    // JSON writes cannot be submitted by a cross-origin HTML form; no CORS is enabled.
+    if !request.method().is_safe()
+        && request
+            .headers()
+            .get("x-ackchat")
+            .and_then(|value| value.to_str().ok())
+            != Some("1")
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert("cache-control", "no-store".parse().unwrap());
+    response
+}
+
+async fn require_account(State(app): State<App>, request: Request, next: Next) -> Response {
+    match auth::authenticated(&app, request.headers()).await {
+        Ok(true) => next.run(request).await,
+        Ok(false) => Error(StatusCode::UNAUTHORIZED, "ログインしてください").into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+#[tokio::main]
+async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
+    sqlx::migrate!().run(&db).await?;
+    auth::initialize(&db).await?;
+    sqlx::query("UPDATE turns SET state = 'error', error = 'サーバーの再起動により中断しました' WHERE state = 'running'")
+        .execute(&db).await?;
+
+    let allowed_bases = std::env::var("ALLOWED_API_BASES")
+        .unwrap_or_else(|_| "https://api.openai.com/v1".into())
+        .split(',')
+        .filter(|base| !base.trim().is_empty())
+        .map(|base| {
+            config::parse_base(base.trim()).ok_or("ALLOWED_API_BASES に無効な URL があります")
+        })
+        .collect::<std::result::Result<_, _>>()?;
+    let key_file = std::env::var("APP_KEY_FILE").unwrap_or_else(|_| "connection.key".into());
+    let app = App(Arc::new(Services {
+        db,
+        http: reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(300))
+            .build()?,
+        cipher: config::load_cipher(&key_file)?,
+        secure_cookie: std::env::var("COOKIE_SECURE").as_deref() == Ok("true"),
+        allowed_bases,
+    }));
+    let protected = Router::new()
+        .route("/account", get(auth::account).patch(auth::update))
+        .route("/logout", post(auth::logout))
+        .route("/library", get(library::list))
+        .route("/groups", post(library::create_group))
+        .route(
+            "/groups/{id}",
+            patch(library::rename_group).delete(library::remove_group),
+        )
+        .route(
+            "/sessions/{id}",
+            get(chat::history)
+                .patch(library::rename_session)
+                .delete(library::remove_session),
+        )
+        .route("/order", post(library::reorder))
+        .route("/agents", get(config::settings).post(config::create_agent))
+        .route(
+            "/agents/{id}",
+            patch(config::update_agent).delete(config::remove_agent),
+        )
+        .route("/connections", post(config::create_connection))
+        .route("/connections/{id}", delete(config::remove_connection))
+        .route("/turns", post(chat::send))
+        .route("/turns/{id}/stream", get(chat::stream))
+        .route("/search", get(search::search))
+        .route_layer(middleware::from_fn_with_state(app.clone(), require_account));
+    let api = protected
+        .route("/login", post(auth::login))
+        .layer(DefaultBodyLimit::max(512 * 1024))
+        .layer(middleware::from_fn(same_origin));
+    let router = Router::new()
+        .nest("/api", api)
+        .fallback_service({
+            let web_root = std::env::var("WEB_ROOT").unwrap_or_else(|_| "web/dist".into());
+            let index = std::path::Path::new(&web_root).join("index.html");
+            ServeDir::new(web_root).not_found_service(ServeFile::new(index))
+        })
+        .with_state(app);
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+    axum::serve(listener, router).await?;
+    Ok(())
+}
