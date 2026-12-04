@@ -27,6 +27,7 @@ struct Services {
     cipher: XChaCha20Poly1305,
     secure_cookie: bool,
     allowed_bases: Vec<reqwest::Url>,
+    password_workers: Arc<tokio::sync::Semaphore>,
 }
 
 impl std::ops::Deref for App {
@@ -118,6 +119,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         cipher: config::load_cipher(&key_file)?,
         secure_cookie: std::env::var("COOKIE_SECURE").as_deref() == Ok("true"),
         allowed_bases,
+        password_workers: Arc::new(tokio::sync::Semaphore::new(2)),
     }));
     let protected = Router::new()
         .route("/account", get(auth::account).patch(auth::update))

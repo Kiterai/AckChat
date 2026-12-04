@@ -122,20 +122,42 @@ pub async fn login(
     else {
         return Err(denied());
     };
-    let valid = tokio::task::spawn_blocking(move || {
-        PasswordHash::new(&encoded).is_ok_and(|hash| {
-            Argon2::default()
-                .verify_password(credentials.password.as_bytes(), &hash)
-                .is_ok()
-        })
+    let permit = app
+        .password_workers
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            Error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "ログイン処理が混み合っています",
+            )
+        })?;
+    let verified = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        PasswordHash::new(&encoded)
+            .is_ok_and(|hash| {
+                Argon2::default()
+                    .verify_password(credentials.password.as_bytes(), &hash)
+                    .is_ok()
+            })
+            .then_some(encoded)
     })
     .await
-    .unwrap_or(false);
-    if !valid {
-        return Err(denied());
-    }
+    .ok()
+    .flatten()
+    .ok_or_else(denied)?;
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let mut tx = app.db.begin().await?;
+    let still_valid: Option<i32> = sqlx::query_scalar(
+        "SELECT id FROM account WHERE lower(email) = lower($1) AND password = $2 FOR SHARE",
+    )
+    .bind(&email)
+    .bind(verified)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if still_valid.is_none() {
+        return Err(denied());
+    }
     sqlx::query("DELETE FROM logins WHERE expires_at <= now()")
         .execute(&mut *tx)
         .await?;
