@@ -186,11 +186,13 @@ fn matches(text: &str, terms: &[String], fuzzy: bool) -> Option<Vec<Range<usize>
 
 fn snippet(text: &str, ranges: &[Range<usize>]) -> Vec<Part> {
     let first = &ranges[0];
-    let start = text[..first.start]
+    let prefix = &text[..first.start];
+    let line_start = prefix.rfind('\n').map_or(0, |newline| newline + 1);
+    let start = prefix
         .char_indices()
         .rev()
         .nth(24)
-        .map_or(0, |(i, _)| i);
+        .map_or(line_start, |(i, _)| i.max(line_start));
     let end = text[start..]
         .char_indices()
         .nth(180)
@@ -245,5 +247,15 @@ mod tests {
             vec![1..4]
         );
         assert!(matches("Ａ", &["A".into()], false).is_none());
+    }
+
+    #[test]
+    fn snippet_keeps_the_first_match_visible_after_line_breaks() {
+        let text = "先頭\n\n\nｶﾞとガ";
+        let ranges = matches(text, &["ガ".into()], true).unwrap();
+        let parts = snippet(text, &ranges);
+        assert_eq!(parts[0].text, "…");
+        assert_eq!(parts[1].text, "ｶﾞ");
+        assert!(parts[1].matched);
     }
 }
