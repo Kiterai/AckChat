@@ -78,6 +78,8 @@ h4 { font-size: .95rem; margin-top: .85rem; }
 .library-name { flex: 1; min-width: 0; display: flex; gap: .4rem; align-items: center; padding: .42rem .45rem; }
 .drop-end { height: 2rem; }
 .row-menu { padding: .3rem; }
+.touch-handle { display: none; }
+.drop-target { outline: 2px solid var(--accent); outline-offset: -2px; }
 .context {
   position: fixed; z-index: 4; display: grid; width: 145px; padding: .3rem;
   background: var(--background); border: 1px solid var(--line); border-radius: .45rem;
@@ -142,6 +144,7 @@ dialog::backdrop { background: rgb(0 0 0 / .38); }
 @media (max-width: 700px) {
   .workspace, .workspace.has-tree { grid-template-columns: minmax(0, 1fr); }
   .mobile-menu { display: inline-grid; }
+  .touch-handle { display: inline-block; touch-action: none; user-select: none; padding: .35rem; border: 0; background: transparent; }
   .library, .tree-sidebar {
     position: fixed; top: 0; bottom: 0; z-index: 3;
     width: min(86vw, 21rem); visibility: hidden;

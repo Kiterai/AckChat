@@ -32,6 +32,7 @@ const detail = ref(null)
 const context = ref(null)
 const rename = ref(null)
 const dragging = ref(null)
+const touchTarget = ref(null)
 const left = ref(false)
 const right = ref(false)
 const rightWidth = ref(300)
@@ -334,7 +335,45 @@ function dropOn(event, target) {
   }
 }
 
+function touchDragStart(event, item) {
+  if (!event.isPrimary) return
+  dragging.value = item
+  event.currentTarget.setPointerCapture(event.pointerId)
+}
+
+function touchDropTarget(event) {
+  return document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-library-item], .drop-end')
+}
+
+function touchDragMove(event) {
+  if (!dragging.value) return
+  const target = touchDropTarget(event)
+  touchTarget.value = target?.dataset.libraryItem ?? (target ? 'end' : null)
+  const list = event.currentTarget.closest('.library-list')
+  const bounds = list.getBoundingClientRect()
+  if (event.clientY < bounds.top + 30) list.scrollTop -= 12
+  else if (event.clientY > bounds.bottom - 30) list.scrollTop += 12
+}
+
+function touchDragEnd(event) {
+  if (!dragging.value) return
+  const target = touchDropTarget(event)
+  const item = items.value.find(entry => entry.id === target?.dataset.libraryItem)
+  if (item && item.id !== dragging.value.id) {
+    dropOn({ currentTarget: target, clientY: event.clientY }, item)
+  } else if (target?.classList.contains('drop-end')) {
+    drop(null)
+  }
+  clearTouchDrag()
+}
+
+function clearTouchDrag() {
+  dragging.value = null
+  touchTarget.value = null
+}
+
 function swipeStart(event) {
+  if (event.target.closest('.touch-handle')) return
   touch = { x: event.touches[0].clientX, y: event.touches[0].clientY }
 }
 
@@ -387,7 +426,8 @@ onUnmounted(() => { source?.close(); clearTimeout(titleRefresh) })
       <nav class="library-list" aria-label="チャット一覧" @dragover.prevent @drop.self.prevent="drop(null)">
         <template v-for="top in topItems" :key="top.id">
           <div v-for="item in (top.is_group ? [top, ...items.filter(child => child.group_id === top.id)] : [top])" :key="item.id"
-            class="library-row" :class="{ child: item.group_id, active: item.id === session }"
+            class="library-row" :class="{ child: item.group_id, active: item.id === session, 'drop-target': touchTarget === item.id }"
+            :data-library-item="item.id"
             :draggable="rename?.id !== item.id" @dragstart="startDrag($event, item)" @dragend="dragging = null"
             @dragover.prevent @drop.stop.prevent="dropOn($event, item)" @contextmenu.prevent="editContext($event, item)">
             <input v-if="rename?.id === item.id" v-model="rename.name" maxlength="160" class="rename-input" aria-label="名前"
@@ -395,9 +435,12 @@ onUnmounted(() => { source?.close(); clearTimeout(titleRefresh) })
             <div v-else-if="item.is_group" class="library-name"><Icon name="folder" /><span>{{ item.name }}</span></div>
             <button v-else class="library-name" @click="openSession(item.id)"><span>{{ item.name }}</span></button>
             <button v-if="rename?.id !== item.id" class="row-menu" :aria-label="`${item.name} の操作`" @click.stop="editContext($event, item)">⋯</button>
+            <button v-if="rename?.id !== item.id" class="touch-handle" :aria-label="`${item.name} をドラッグして移動`"
+              draggable="false" @pointerdown.stop="touchDragStart($event, item)" @pointermove="touchDragMove"
+              @pointerup="touchDragEnd" @lostpointercapture="clearTouchDrag">⠿</button>
           </div>
         </template>
-        <div class="drop-end" @dragover.prevent @drop.stop.prevent="drop(null)"></div>
+        <div class="drop-end" :class="{ 'drop-target': touchTarget === 'end' }" @dragover.prevent @drop.stop.prevent="drop(null)"></div>
       </nav>
       <footer class="bar"><span class="email" :title="email">{{ email }}</span><button class="icon-button" aria-label="設定" @click="modal = 'settings'"><Icon name="settings" /></button></footer>
     </aside>
