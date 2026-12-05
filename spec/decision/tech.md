@@ -11,6 +11,9 @@
 
 - OpenAI API互換モデルによるチャット
     - Responses APIを使用、Chat Completions APIについては使用しない
+- モデル取得
+    - OpenAI API互換: /models エンドポイントを使用
+    - Anthropic API: /v1/models エンドポイントを使用
 
 ## 未決定
 
