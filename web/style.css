@@ -131,7 +131,14 @@ dialog::backdrop { background: rgb(0 0 0 / .38); }
 .settings nav { display: flex; flex-direction: column; gap: .25rem; }
 .settings nav button { text-align: left; }
 .settings nav button[aria-pressed="true"] { background: var(--surface); }
-.settings-content { min-width: 0; }
+.settings-content { min-width: 0; container-type: inline-size; }
+@container (min-width: 29rem) {
+  .list-form > label:not(.multiline) {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: center;
+    gap: 1rem;
+  }
+}
 .settings td { padding: .2rem; overflow-wrap: anywhere; }
 .connections { padding: 0; margin-bottom: 1rem; }
 .connections li { display: flex; align-items: center; justify-content: space-between; gap: .65rem; padding: .4rem; overflow-wrap: anywhere; }

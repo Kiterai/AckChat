@@ -111,15 +111,15 @@ function saveAccount() {
         </table>
         <button @click="agent = blankAgent()">+新規エージェント</button>
         <hr>
-        <form @submit.prevent="saveAgent">
-          <label>表示名 <input v-model="agent.name" required maxlength="120"></label>
-          <label>バックエンド
+        <form class="list-form" @submit.prevent="saveAgent">
+          <label><span>表示名</span><input v-model="agent.name" required maxlength="120"></label>
+          <label><span>バックエンド</span>
             <select v-model="mode"><option value="cli">CLIバックエンド</option><option value="api">APIバックエンド</option></select>
           </label>
-          <label v-if="mode === 'cli'">使用エージェント
+          <label v-if="mode === 'cli'"><span>使用エージェント</span>
             <select v-model="agent.backend"><option v-for="(name, id) in backends" :key="id" :value="id">{{ name }}</option></select>
           </label>
-          <label v-else>システムプロンプト <textarea v-model="agent.system_prompt" rows="4"></textarea></label>
+          <label v-else class="multiline"><span>システムプロンプト</span><textarea v-model="agent.system_prompt" rows="4"></textarea></label>
           <button :disabled="busy">{{ agent.id ? '適用' : '+追加' }}</button>
         </form>
       </template>
@@ -156,10 +156,10 @@ function saveAccount() {
         <button disabled>+Claude Subscription</button>
         <button disabled>+Anthropic Console</button>
       </template>
-      <form v-else @submit.prevent="saveAccount">
-        <label>メールアドレス <input v-model="account.email" type="email" required></label>
-        <label>パスワード <input v-model="account.password" type="password" minlength="8" autocomplete="new-password"></label>
-        <label>パスワード(確認) <input v-model="account.confirmation" type="password" autocomplete="new-password"></label>
+      <form v-else class="list-form" @submit.prevent="saveAccount">
+        <label><span>メールアドレス</span><input v-model="account.email" type="email" required></label>
+        <label><span>パスワード</span><input v-model="account.password" type="password" minlength="8" autocomplete="new-password"></label>
+        <label><span>パスワード(確認)</span><input v-model="account.confirmation" type="password" autocomplete="new-password"></label>
         <hr>
         <div class="account-actions">
           <button :disabled="busy">適用</button>
