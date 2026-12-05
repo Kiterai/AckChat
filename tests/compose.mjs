@@ -108,6 +108,7 @@ async function submit(settings, prompt, session_id, parent_id, state = 'done', g
   const updates = [...stream.matchAll(/^data: (.+)$/gm)].map(match => JSON.parse(match[1]))
   const terminal = updates.at(-1)
   assert.equal(terminal.state, state)
+  assert.ok(Number.isFinite(Date.parse(terminal.responded_at)))
   if (state === 'done') {
     assert.ok(updates.some(update => update.state === 'running' && update.answer === '途中の回答'))
     assert.equal(terminal.answer, responseText)
@@ -142,6 +143,14 @@ async function verifyChat() {
   await request('/api/groups', { method: 'POST', status: 201 })
   const [folder] = await request('/api/library')
   assert.match(folder.name, /^新しいチャットフォルダ\d{8}$/)
+  await request('/api/groups', { method: 'POST', status: 201 })
+  const [newFolder, previousFolder] = await request('/api/library')
+  assert.equal(previousFolder.id, folder.id)
+  const pin = (id, pinned) => request('/api/pin', { method: 'POST', status: 204, body: { id, pinned } })
+  await pin(folder.id, true)
+  assert.equal((await request('/api/library'))[0].id, folder.id)
+  await pin(folder.id, false)
+  assert.equal((await request('/api/library'))[0].id, folder.id)
   const settings = await request('/api/agents')
   assert.equal(settings.connections[0].secret, undefined)
   assert.deepEqual(settings.connections[0].models, ['verification-model', 'gpt-5'])
@@ -158,13 +167,22 @@ async function verifyChat() {
   assert.equal(requests.filter(body => !body.max_output_tokens).length, 1)
   const library = await libraryWithSummary(first.session_id)
   assert.equal(library.find(item => item.id === first.session_id).group_id, folder.id)
+  await pin(first.session_id, true)
+  assert.equal((await request('/api/library')).find(item => item.id === first.session_id).pinned, true)
   await request('/api/order', {
     method: 'POST', status: 204, body: { id: first.session_id, group_id: null, before: null },
   })
-  assert.equal((await request('/api/library')).find(item => item.id === first.session_id).group_id, null)
+  const moved = (await request('/api/library')).find(item => item.id === first.session_id)
+  assert.equal(moved.group_id, null)
+  assert.equal(moved.pinned, false)
+  await pin(first.session_id, true)
+  assert.equal((await request('/api/library'))[0].id, first.session_id)
+  await pin(first.session_id, false)
+  assert.equal((await request('/api/library'))[0].id, first.session_id)
   await request('/api/order', {
     method: 'POST', status: 204, body: { id: first.session_id, group_id: folder.id, before: null },
   })
+  await request(`/api/groups/${newFolder.id}`, { method: 'DELETE', status: 204 })
   const second = await submit(settings, '元の続き', first.session_id, first.turn_id)
   const fork = await submit(settings, branchPrompt, first.session_id, first.turn_id)
   assert.deepEqual(requests.at(-1).input.map(message => message.content), [firstPrompt, responseText, branchPrompt])
@@ -173,6 +191,15 @@ async function verifyChat() {
   assert.deepEqual(history.turns.map(turn => [turn.id, turn.parent_id]), [
     [first.turn_id, null], [second.turn_id, first.turn_id], [fork.turn_id, first.turn_id], [failed.turn_id, fork.turn_id],
   ])
+  assert.equal(history.turns[0].model_display_name, 'verification-model')
+  assert.equal(history.turns[0].access, 'none')
+  assert.ok(Number.isFinite(Date.parse(history.turns[0].responded_at)))
+  for (const path of [
+    `/chat/${first.session_id}`, `/chat/${first.session_id}/${first.turn_id}`,
+    '/settings', '/settings/agents', '/settings/model-provider', '/settings/cli-agents', '/settings/account',
+  ]) {
+    assert.match(await request(path), /<title>AckChat<\/title>/)
+  }
   const search = (q, mode = 'fuzzy') => request(`/api/search?${new URLSearchParams({ q, mode })}`)
   assert.equal((await search('_\n1', 'exact'))[0].id, first.turn_id)
   const [hit] = await search('abc123%　が')

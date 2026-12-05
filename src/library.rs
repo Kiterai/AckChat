@@ -37,27 +37,12 @@ pub async fn first_position(
 ) -> Result<i64> {
     Ok(sqlx::query_scalar(
         "SELECT COALESCE(min(position), 0) - 1 FROM (
-            SELECT position FROM session_groups WHERE $1 IS NULL AND pinned = $2
+            SELECT position FROM session_groups WHERE $1::uuid IS NULL AND pinned = $2
             UNION ALL SELECT position FROM sessions WHERE group_id IS NOT DISTINCT FROM $1 AND pinned = $2
          ) AS siblings",
     )
     .bind(group_id)
     .bind(pinned)
-    .fetch_one(&mut **tx)
-    .await?)
-}
-
-async fn next_position(
-    tx: &mut Transaction<'_, Postgres>,
-    group_id: Option<Uuid>,
-) -> Result<i64> {
-    Ok(sqlx::query_scalar(
-        "SELECT COALESCE(max(position), 0) + 1 FROM (
-            SELECT position FROM session_groups WHERE $1 IS NULL
-            UNION ALL SELECT position FROM sessions WHERE group_id IS NOT DISTINCT FROM $1
-         ) AS siblings",
-    )
-    .bind(group_id)
     .fetch_one(&mut **tx)
     .await?)
 }
@@ -69,8 +54,13 @@ pub async fn create_group(State(app): State<App>) -> Result<StatusCode> {
     let position = first_position(&mut tx, None, false).await?;
     sqlx::query(
         "INSERT INTO session_groups (id, name, position)
-         VALUES ($1, '新しいチャットフォルダ' || to_char(now() AT TIME ZONE $2, 'YYYYMMDD'), $3)")
-        .bind(Uuid::new_v4()).bind(zone).bind(position).execute(&mut *tx).await?;
+         VALUES ($1, '新しいチャットフォルダ' || to_char(now() AT TIME ZONE $2::text, 'YYYYMMDD'), $3)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(zone)
+    .bind(position)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::CREATED)
 }
@@ -129,7 +119,14 @@ pub async fn rename_session(
 pub async fn remove_group(State(app): State<App>, Path(id): Path<Uuid>) -> Result<StatusCode> {
     let mut tx = app.db.begin().await?;
     lock(&mut tx).await?;
-    let position = next_position(&mut tx, None).await?;
+    let position: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(max(position), 0) + 1 FROM (
+            SELECT position FROM session_groups
+            UNION ALL SELECT position FROM sessions WHERE group_id IS NULL
+         ) AS siblings",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
     sqlx::query(
         "WITH moved AS (SELECT id, row_number() OVER (ORDER BY pinned DESC, position, id) AS n FROM sessions WHERE group_id = $1)
          UPDATE sessions SET group_id = NULL, pinned = false, position = $2 + moved.n - 1 FROM moved WHERE sessions.id = moved.id")
@@ -172,7 +169,11 @@ pub async fn pin(State(app): State<App>, Json(input): Json<Pin>) -> Result<Statu
     .ok_or_else(Error::missing)?;
     if pinned != input.pinned {
         let position = first_position(&mut tx, group_id, input.pinned).await?;
-        let table = if is_group { "session_groups" } else { "sessions" };
+        let table = if is_group {
+            "session_groups"
+        } else {
+            "sessions"
+        };
         sqlx::query(&format!(
             "UPDATE {table} SET pinned = $2, position = $3 WHERE id = $1"
         ))
@@ -221,11 +222,11 @@ pub async fn reorder(State(app): State<App>, Json(input): Json<Move>) -> Result<
              pinned = pinned AND (group_id IS NULL OR group_id IS NOT DISTINCT FROM $2)
              WHERE id = $1",
         )
-            .bind(input.id)
-            .bind(input.group_id)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected()
+        .bind(input.id)
+        .bind(input.group_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
             == 0
     {
         return Err(Error::missing());
@@ -233,7 +234,7 @@ pub async fn reorder(State(app): State<App>, Json(input): Json<Move>) -> Result<
     let mut ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM (
                 SELECT id, position, pinned FROM sessions WHERE group_id IS NOT DISTINCT FROM $1
-                UNION ALL SELECT id, position, pinned FROM session_groups WHERE $1 IS NULL
+                UNION ALL SELECT id, position, pinned FROM session_groups WHERE $1::uuid IS NULL
              ) items WHERE id <> $2 ORDER BY pinned DESC, position, id",
     )
     .bind(input.group_id)
