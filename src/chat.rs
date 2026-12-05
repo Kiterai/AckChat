@@ -154,7 +154,7 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
                 .chars()
                 .take(80)
                 .collect();
-            let position = library::next_position(&mut tx, input.group_id).await?;
+            let position = library::first_position(&mut tx, input.group_id, false).await?;
             sqlx::query(
                 "INSERT INTO sessions (id, group_id, name, position, title_pending)
                  VALUES ($1, $2, $3, $4, true)",

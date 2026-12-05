@@ -347,7 +347,17 @@ async function libraryAction(path, method, data) {
 }
 
 function editContext(event, item) {
-  context.value = { item, x: Math.min(innerWidth - 155, event.clientX), y: Math.min(innerHeight - 115, event.clientY) }
+  const button = event.type === 'click' ? event.currentTarget.getBoundingClientRect() : null
+  context.value = {
+    item,
+    x: Math.min(innerWidth - 155, button?.left ?? event.clientX),
+    y: Math.min(innerHeight - 140, button?.bottom ?? event.clientY),
+  }
+}
+
+function togglePin(item) {
+  context.value = null
+  libraryAction('/pin', 'POST', { id: item.id, pinned: !item.pinned })
 }
 
 function beginRename(item) {
@@ -536,10 +546,14 @@ onUnmounted(() => source?.close())
                :aria-pressed="currentGroup?.id === item.id" @click="selectDraftGroup(item)"><Icon name="folder" /><span>{{ item.name }}</span></button>
              <div v-else-if="item.is_group" class="library-name"><Icon name="folder" /><span>{{ item.name }}</span></div>
             <button v-else class="library-name" @click="openSession(item.id)"><span>{{ item.name }}</span></button>
-            <button v-if="rename?.id !== item.id" class="row-menu" :aria-label="`${item.name} の操作`" @click.stop="editContext($event, item)">⋯</button>
-            <button v-if="rename?.id !== item.id" class="touch-handle" :aria-label="`${item.name} をドラッグして移動`"
-              draggable="false" @pointerdown.stop="touchDragStart($event, item)" @pointermove="touchDragMove"
-              @pointerup="touchDragEnd" @lostpointercapture="clearTouchDrag">⠿</button>
+             <button v-if="rename?.id !== item.id" class="touch-handle" :aria-label="`${item.name} をドラッグして移動`"
+               draggable="false" @pointerdown.stop="touchDragStart($event, item)" @pointermove="touchDragMove"
+               @pointerup="touchDragEnd" @lostpointercapture="clearTouchDrag">⠿</button>
+             <button v-if="rename?.id !== item.id" class="row-menu" :aria-label="`${item.name} の操作`" @click.stop="editContext($event, item)">⋯</button>
+             <button v-if="rename?.id !== item.id" class="row-menu" :aria-label="`${item.name} のピン留め`"
+               :aria-pressed="item.pinned" :title="item.pinned ? 'ピン留めを外す' : 'ピン留め'" @click="togglePin(item)">
+               <Icon name="pin" :solid="item.pinned" />
+             </button>
           </div>
           <p v-if="section.item.is_group && !section.children.length" class="library-empty muted">フォルダは空です</p>
         </template>
@@ -637,6 +651,7 @@ onUnmounted(() => source?.close())
     </aside>
 
     <div v-if="context" class="context" :style="{ left: `${context.x}px`, top: `${context.y}px` }" @click.stop>
+      <button @click="togglePin(context.item)">{{ context.item.pinned ? 'ピン留めを外す' : 'ピン留め' }}</button>
       <button @click="beginRename(context.item)">名前を変更</button><button @click="removeItem(context.item)">削除</button>
     </div>
     <Modal v-if="modal" :key="modal" :title="{ settings: '設定', search: '検索', detail: 'エージェント定義の詳細', agent: 'エージェントを選択', model: 'モデルを選択' }[modal]"

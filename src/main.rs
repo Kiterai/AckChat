@@ -142,6 +142,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 .delete(library::remove_session),
         )
         .route("/order", post(library::reorder))
+        .route("/pin", post(library::pin))
         .route("/agents", get(config::settings).post(config::create_agent))
         .route(
             "/agents/{id}",
