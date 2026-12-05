@@ -63,7 +63,7 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
         || input.access != "none"
     {
         return Err(Error::bad(
-            "入力内容と過去のセッションへのアクセス設定を確認してください",
+            "入力内容と過去の会話の参照設定を確認してください",
         ));
     }
     let refresh = config::refresh_models(&app, input.connection_id).await;

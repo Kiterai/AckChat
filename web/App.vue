@@ -33,7 +33,8 @@ const loadingModels = ref(false)
 const effort = ref('default')
 const access = ref('none')
 const effortMenu = ref(null)
-const accessNames = { none: 'なし', group: 'セッショングループ内', all: '全て' }
+const accessLabel = '過去の会話の参照'
+const accessNames = { none: 'なし', group: 'フォルダ内', all: '全て' }
 const modal = ref('')
 const settingsSection = ref('agents')
 const filter = ref('')
@@ -781,7 +782,7 @@ onUnmounted(() => {
         <form class="composer" :class="{ disabled: unavailable }" @submit.prevent="send">
           <div class="compose-top">
             <span class="compose-setting" :class="{ muted: !currentGroup }"><Icon name="folder" />{{ currentGroup?.name ?? 'グループなし' }}</span>
-            <label class="compose-setting"><Icon name="archive" />過去のセッションへのアクセス
+            <label class="compose-setting"><Icon name="archive" />{{ accessLabel }}
               <select v-model="access" :disabled="unavailable">
                 <option v-for="(name, value) in accessNames" :key="value" :value="value" :disabled="value !== 'none'">{{ name }}</option>
               </select>
@@ -847,7 +848,7 @@ onUnmounted(() => {
           <dt>応答エージェント名</dt><dd>{{ detail.agent.name }}</dd>
           <dt>応答モデル名</dt><dd>{{ detail.model_display_name ?? detail.model }}</dd>
           <dt>エフォート設定</dt><dd>{{ detail.effort === 'default' ? 'Default' : detail.effort }}</dd>
-          <dt>過去のセッションへのアクセス</dt><dd>{{ accessNames[detail.access ?? 'none'] }}</dd>
+          <dt>{{ accessLabel }}</dt><dd>{{ accessNames[detail.access ?? 'none'] }}</dd>
         </dl>
         <h3>応答時点のエージェント定義</h3>
         <dl>
