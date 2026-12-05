@@ -37,6 +37,7 @@ const accessLabel = '過去の会話の参照'
 const accessNames = { none: 'なし', group: 'フォルダ内', all: '全て' }
 const modal = ref('')
 const settingsSection = ref('agents')
+const dataOperation = ref('')
 const filter = ref('')
 const detail = ref(null)
 const context = ref(null)
@@ -754,7 +755,7 @@ onUnmounted(() => {
         <div class="transcript">
           <article v-for="turn in path" :key="turn.id" :class="{ faint: turn.ordinal >= branchOrdinal }">
             <div :id="`user-${turn.id}`" class="user-message">
-              <button class="bubble" :disabled="unavailable" @click="prepare(turn)">{{ turn.prompt }}</button>
+               <button v-if="turn.prompt" class="bubble" :disabled="unavailable" @click="prepare(turn)">{{ turn.prompt }}</button>
               <div v-if="versions(turn).length > 1" class="versions">
                 <button aria-label="前のバージョン" :disabled="versions(turn)[0].id === turn.id" @click="version(turn, -1)">‹</button>
                 {{ versions(turn).findIndex(item => item.id === turn.id) + 1 }} / {{ versions(turn).length }}
@@ -824,12 +825,12 @@ onUnmounted(() => {
       <nav class="tree-list" aria-label="分岐">
         <template v-for="turn in path" :key="turn.id">
           <div class="tree-row">
-            <button class="tree-text" :title="turn.prompt" @click="linkTurn(turn)">{{ turn.prompt }}</button>
+            <button class="tree-text" :title="turn.prompt || turn.answer" @click="linkTurn(turn)">{{ turn.prompt || turn.answer }}</button>
             <button v-if="versions(turn).length > 1" class="tree-count" :aria-expanded="expanded === turn.id"
               @click="expanded = expanded === turn.id ? null : turn.id">+他{{ versions(turn).length - 1 }}件の分岐</button>
           </div>
           <div v-for="alternative in (expanded === turn.id ? versions(turn) : [])" :key="alternative.id" class="tree-row alternative">
-            <button class="tree-text" :title="alternative.prompt" @click="selectTurn(alternative)">{{ alternative.prompt }}</button>
+            <button class="tree-text" :title="alternative.prompt || alternative.answer" @click="selectTurn(alternative)">{{ alternative.prompt || alternative.answer }}</button>
             <button class="tree-count" @click="selectTurn(alternative, true)">以降{{ tree.longest.get(alternative.id).length }}件の会話</button>
           </div>
         </template>
@@ -842,8 +843,9 @@ onUnmounted(() => {
     </div>
     <Modal v-if="modal" :key="modal" :title="{ settings: '設定', search: '検索', detail: '応答の詳細', agent: 'エージェントを選択', model: 'モデルを選択' }[modal]"
       @close="closeModal">
-      <Settings v-if="modal === 'settings'" :email="email" :agents="settings.agents" :connections="settings.connections"
-        :section="settingsSection" :reload="reloadSettings" @section="changeSettings" @account="email = $event" @logout="clearAccount" />
+       <Settings v-if="modal === 'settings'" v-model:data-operation="dataOperation"
+         :email="email" :agents="settings.agents" :connections="settings.connections" :section="settingsSection"
+         :reload="reloadSettings" :reload-library="reloadLibrary" @section="changeSettings" @account="email = $event" @logout="clearAccount" />
       <Search v-else-if="modal === 'search'" @select="navigateChat($event.session_id, $event.id, $event.role)" />
       <template v-else-if="modal === 'detail'">
         <dl>

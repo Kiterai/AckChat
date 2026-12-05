@@ -208,7 +208,9 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
 
     let mut messages = Vec::new();
     for (prompt, answer) in path {
-        messages.push(json!({ "role": "user", "content": prompt }));
+        if !prompt.is_empty() {
+            messages.push(json!({ "role": "user", "content": prompt }));
+        }
         if !answer.is_empty() {
             messages.push(json!({ "role": "assistant", "content": answer }));
         }

@@ -1,6 +1,7 @@
 mod auth;
 mod chat;
 mod config;
+mod data;
 mod diagrams;
 mod library;
 mod search;
@@ -136,6 +137,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/account", get(auth::account).patch(auth::update))
         .route("/logout", post(auth::logout))
         .route("/library", get(library::list))
+        .route("/data/export", get(data::export))
+        .route(
+            "/data/import/{source}",
+            post(data::import).layer(DefaultBodyLimit::max(data::IMPORT_LIMIT)),
+        )
         .route("/groups", post(library::create_group))
         .route(
             "/groups/{id}",
@@ -175,6 +181,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route_service("/settings/agents", index.clone())
         .route_service("/settings/model-provider", index.clone())
         .route_service("/settings/cli-agents", index.clone())
+        .route_service("/settings/data", index.clone())
         .route_service("/settings/account", index.clone())
         .fallback_service(ServeDir::new(web_root).not_found_service(index))
         .with_state(app);

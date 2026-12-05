@@ -1,10 +1,12 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { api } from './api'
+import { conversationJson, downloadData } from './data-transfer'
 import { settingsSections } from './routes'
 
-const props = defineProps({ email: String, agents: Array, connections: Array, section: String, reload: Function })
+const props = defineProps({ email: String, agents: Array, connections: Array, section: String, reload: Function, reloadLibrary: Function })
 const emit = defineEmits(['account', 'logout', 'section'])
+const dataOperation = defineModel('dataOperation', { type: String, required: true })
 const backends = { codex: 'Codex CLI', claude: 'Claude Code CLI', gemini: 'Gemini CLI', opencode: 'OpenCode CLI' }
 const searchProviders = { tavily: 'Tavily', exa: 'Exa', firecrawl: 'FireCrawl', brave: 'Brave Search', native: 'モデル組み込み' }
 const error = ref('')
@@ -13,6 +15,9 @@ const agent = ref(null)
 const account = ref({ email: props.email, password: '', confirmation: '' })
 const compatibility = ref({ base: '', key: '' })
 const anthropic = ref({ key: '' })
+const importSources = { chatgpt: 'ChatGPT', claude: 'Claude' }
+const importFile = ref(null)
+let importSource
 const mode = computed({
   get: () => agent.value?.backend === 'api' ? 'api' : 'cli',
   set: value => { agent.value.backend = value === 'api' ? 'api' : 'codex' },
@@ -100,6 +105,47 @@ function saveAccount() {
     emit('account', result.email)
   })
 }
+
+async function exportData() {
+  if (dataOperation.value) return
+  dataOperation.value = 'export'
+  error.value = ''
+  try {
+    await downloadData()
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    dataOperation.value = ''
+  }
+}
+
+function chooseImport(source) {
+  importSource = source
+  importFile.value.click()
+}
+
+async function importData(event) {
+  const input = event.target
+  const file = input.files[0]
+  input.value = ''
+  if (!file || dataOperation.value) return
+  const source = importSource
+  dataOperation.value = source
+  error.value = ''
+  let counts
+  try {
+    counts = await api(`/data/import/${source}`, 'POST', await conversationJson(file))
+    await props.reloadLibrary()
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    dataOperation.value = ''
+  }
+  if (counts) {
+    const { imported, duplicates, unsupported } = counts
+    alert(`インポートが完了しました。\n追加: ${imported}件 / 取り込み済み: ${duplicates}件 / テキストのない会話: ${unsupported}件`)
+  }
+}
 </script>
 
 <template>
@@ -184,6 +230,18 @@ function saveAccount() {
         <h4>Claude Code</h4>
         <button disabled>+Claude Subscription</button>
         <button disabled>+Anthropic Console</button>
+      </template>
+      <template v-else-if="section === 'data'">
+        <h3>データのエクスポート</h3>
+        <button class="export-button" :disabled="!!dataOperation" :aria-busy="dataOperation === 'export'" @click="exportData">
+          <span v-if="dataOperation === 'export'" class="spinner" aria-hidden="true"></span>JSON形式でエクスポート
+        </button>
+        <h3>データのインポート</h3>
+        <input ref="importFile" type="file" accept=".json,.zip,application/json,application/zip" hidden @change="importData">
+        <div class="import-buttons">
+          <button v-for="(name, source) in importSources" :key="source" :disabled="!!dataOperation"
+            :aria-busy="dataOperation === source" @click="chooseImport(source)">{{ name }}からデータをインポート</button>
+        </div>
       </template>
       <form v-else class="list-form" @submit.prevent="saveAccount">
         <label><span>メールアドレス</span><input v-model="account.email" type="email" required></label>

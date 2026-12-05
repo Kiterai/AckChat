@@ -54,8 +54,57 @@ async function awaitReady() {
 
 async function login() {
   await request('/api/library', { status: 401 })
+  await request('/api/data/export', { status: 401 })
   await request('/api/login', { method: 'POST', body: { email, password }, status: 403, writeHeader: false })
   await request('/api/login', { method: 'POST', body: { email, password } })
+}
+
+async function verifyData() {
+  const chatgpt = [{
+    id: 'external-chatgpt',
+    title: 'ChatGPTの検証',
+    current_node: 'selected',
+    padding: ' '.repeat(520 * 1024),
+    mapping: {
+      question: { message: { author: { role: 'user' }, content: { parts: ['取り込んだ質問'] } } },
+      selected: { parent: 'question', message: { author: { role: 'assistant' }, content: { parts: ['選択中の回答'] } } },
+      other: { parent: 'question', message: { author: { role: 'assistant' }, content: { parts: ['別の回答'] } } },
+    },
+  }]
+  const claude = [{
+    uuid: 'external-claude',
+    name: 'Claudeの検証',
+    chat_messages: [
+      { uuid: 'question', sender: 'human', text: 'Claudeへの質問' },
+      { uuid: 'new', parent_message_uuid: 'question', sender: 'assistant', text: 'Claudeの再生成',
+        created_at: '2026-12-06T00:00:00Z' },
+      { uuid: 'old', parent_message_uuid: 'question', sender: 'assistant',
+        content: [{ type: 'text', text: 'Claudeの最初の回答' }], created_at: '2026-12-05T00:00:00Z' },
+    ],
+  }]
+  const runImport = (source, body, status = 200) => request(`/api/data/import/${source}`, { method: 'POST', body, status })
+  assert.deepEqual(await runImport('chatgpt', chatgpt), { imported: 1, duplicates: 0, unsupported: 0 })
+  assert.deepEqual(await runImport('chatgpt', chatgpt), { imported: 0, duplicates: 1, unsupported: 0 })
+  await runImport('claude', chatgpt, 400)
+  assert.deepEqual(await runImport('claude', claude), { imported: 1, duplicates: 0, unsupported: 0 })
+  const library = await request('/api/library')
+  const chat = library.find(item => item.name === 'ChatGPTの検証')
+  const cl = library.find(item => item.name === 'Claudeの検証')
+  const exported = await request('/api/data/export')
+  assert.equal(exported.format, 'ackchat')
+  assert.equal(exported.account, undefined)
+  assert.equal(exported.connections[0].secret, undefined)
+  const history = await request(`/api/sessions/${chat.id}`)
+  assert.deepEqual(history.turns.map(turn => [turn.parent_id, turn.prompt, turn.answer]), [
+    [null, '取り込んだ質問', '別の回答'], [null, '取り込んだ質問', '選択中の回答'],
+  ])
+  const claudeTurns = exported.turns.filter(turn => turn.session_id === cl.id)
+  assert.deepEqual(claudeTurns.map(turn => [turn.parent_id, turn.answer]), [
+    [null, 'Claudeの最初の回答'], [null, 'Claudeの再生成'],
+  ])
+  assert.equal(Date.parse(claudeTurns[1].responded_at), Date.parse('2026-12-06'))
+  assert.equal((await request(`/api/search?mode=exact&q=${encodeURIComponent('選択中の回答')}`))[0].session_id, chat.id)
+  for (const item of [chat, cl]) await request(`/api/sessions/${item.id}`, { method: 'DELETE', status: 204 })
 }
 
 async function mockResponses(request, response) {
@@ -210,7 +259,7 @@ async function verifyChat() {
   assert.ok(Number.isFinite(Date.parse(history.turns[0].responded_at)))
   for (const path of [
     `/chat/${first.session_id}`, `/chat/${first.session_id}/${first.turn_id}`,
-    '/settings', '/settings/agents', '/settings/model-provider', '/settings/cli-agents', '/settings/account',
+    '/settings', '/settings/agents', '/settings/model-provider', '/settings/cli-agents', '/settings/data', '/settings/account',
   ]) {
     assert.match(await request(path), /<title>AckChat<\/title>/)
   }
@@ -230,6 +279,7 @@ async function verifyChat() {
   assert.deepEqual(vectorHits.slice(0, 3).map(hit => hit.role), ['assistant', 'assistant', 'assistant'])
   assert.equal(new Set(vectorHits.map(hit => `${hit.id}/${hit.role}`)).size, 7)
   assert.ok(vectorHits.every(hit => hit.parts.every(part => !part.matched)))
+  await verifyData()
   await request(`/api/agents/${settings.agents[0].id}`, {
     method: 'PATCH', status: 204, body: { name: '変更後の定義', backend: 'api', system_prompt: '' },
   })
@@ -277,7 +327,7 @@ try {
   } else {
     await login()
     await verifyChat()
-    console.log('PASS: production bundle, login, streaming Responses API, retry, branching, search and failure handling')
+    console.log('PASS: production bundle, login, streaming Responses API, retry, branching, search, data transfer and failure handling')
   }
 } finally {
   mock.close()
