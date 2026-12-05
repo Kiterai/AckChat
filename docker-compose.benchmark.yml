@@ -1,0 +1,16 @@
+services:
+  db:
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
+  app:
+    environment:
+      EMBEDDINGS_URL: http://embeddings/embed
+  benchmark:
+    profiles: [benchmark]
+    build:
+      context: .
+      target: vector-benchmark
+    environment:
+      PGHOST: db
+      PGUSER: ackchat
+      PGPASSWORD: ackchat
+      PGDATABASE: ackchat

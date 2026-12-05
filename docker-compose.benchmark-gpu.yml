@@ -1,0 +1,4 @@
+services:
+  embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:86-1.9
+    gpus: all

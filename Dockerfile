@@ -32,6 +32,14 @@ WORKDIR /checks
 COPY tests/compose.mjs ./
 CMD ["node", "compose.mjs"]
 
+FROM verification AS vector-benchmark
+RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
+COPY tests/vector-benchmark.mjs ./
+COPY migrations/ migrations/
+ENTRYPOINT ["node", "vector-benchmark.mjs"]
+CMD ["search"]
+
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata default-jre-headless graphviz fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/* \
