@@ -95,10 +95,10 @@ async function mockResponses(request, response) {
   response.end()
 }
 
-async function submit(settings, prompt, session_id, parent_id, state = 'done') {
+async function submit(settings, prompt, session_id, parent_id, state = 'done', group_id) {
   const id = crypto.randomUUID()
   const body = {
-    id, session_id, parent_id, prompt, agent_id: settings.agents[0].id,
+    id, session_id, group_id, parent_id, prompt, agent_id: settings.agents[0].id,
     connection_id: settings.connections[0].id, model: 'verification-model', effort: 'default', access: 'none',
   }
   const first = await request('/api/turns', { method: 'POST', body })
@@ -145,13 +145,17 @@ async function verifyChat() {
   const settings = await request('/api/agents')
   assert.equal(settings.connections[0].secret, undefined)
   assert.deepEqual(settings.connections[0].models, ['verification-model'])
-  const first = await submit(settings, firstPrompt, null, null)
+  const first = await submit(settings, firstPrompt, null, null, 'done', folder.id)
   assert.equal(requests.filter(body => !body.max_output_tokens).length, 1)
+  const library = await libraryWithSummary(first.session_id)
+  assert.equal(library.find(item => item.id === first.session_id).group_id, folder.id)
+  await request('/api/order', {
+    method: 'POST', status: 204, body: { id: first.session_id, group_id: null, before: null },
+  })
+  assert.equal((await request('/api/library')).find(item => item.id === first.session_id).group_id, null)
   await request('/api/order', {
     method: 'POST', status: 204, body: { id: first.session_id, group_id: folder.id, before: null },
   })
-  const library = await libraryWithSummary(first.session_id)
-  assert.equal(library.find(item => item.id === first.session_id).group_id, folder.id)
   const second = await submit(settings, '元の続き', first.session_id, first.turn_id)
   const fork = await submit(settings, branchPrompt, first.session_id, first.turn_id)
   assert.deepEqual(requests.at(-1).input.map(message => message.content), [firstPrompt, responseText, branchPrompt])

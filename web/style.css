@@ -74,7 +74,7 @@ h4 { font-size: .95rem; margin-top: .85rem; }
 .nav-button { width: 100%; display: flex; gap: .5rem; align-items: center; }
 .library-list, .tree-list { overflow: auto; padding: .35rem .5rem; }
 .library-row, .tree-row { display: flex; align-items: center; min-width: 0; border-radius: .4rem; }
-.library-row:hover, .library-row.active { background: var(--surface); }
+.library-row:hover, .library-row.active, .library-name[aria-pressed="true"] { background: var(--surface); }
 .library-row.child, .tree-row.alternative { padding-inline-start: 1.5em; }
 .library-name { flex: 1; min-width: 0; display: flex; gap: .4rem; align-items: center; padding: .42rem .45rem; }
 .drop-end { height: 2rem; }
@@ -109,6 +109,7 @@ article { margin: .75rem 0 1.7rem; }
 .composer.disabled { opacity: .58; }
 .compose-top, .compose-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; font-size: .87rem; }
 .compose-top label { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; }
+.compose-top > span { overflow-wrap: anywhere; }
 .composer textarea { display: block; max-height: 45vh; border: none; min-height: 3rem; padding: .65rem .25rem; }
 .compose-controls { border-top: 1px solid var(--line); padding-top: .4rem; }
 .compose-controls svg:not(.send svg) { width: 1rem; }

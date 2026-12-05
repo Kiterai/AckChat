@@ -21,6 +21,7 @@ use uuid::Uuid;
 pub struct Send {
     id: Uuid,
     session_id: Option<Uuid>,
+    group_id: Option<Uuid>,
     parent_id: Option<Uuid>,
     prompt: String,
     agent_id: Uuid,
@@ -134,6 +135,16 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
             id
         }
         None if input.parent_id.is_none() => {
+            if let Some(group_id) = input.group_id
+                && !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM session_groups WHERE id = $1)",
+                )
+                .bind(group_id)
+                .fetch_one(&mut *tx)
+                .await?
+            {
+                return Err(Error::bad("所属フォルダが見つかりません"));
+            }
             let id = Uuid::new_v4();
             let name: String = input
                 .prompt
@@ -143,11 +154,13 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
                 .chars()
                 .take(80)
                 .collect();
-            let position = library::top_position(&mut tx).await?;
+            let position = library::next_position(&mut tx, input.group_id).await?;
             sqlx::query(
-                "INSERT INTO sessions (id, name, position, title_pending) VALUES ($1, $2, $3, true)",
+                "INSERT INTO sessions (id, group_id, name, position, title_pending)
+                 VALUES ($1, $2, $3, $4, true)",
             )
             .bind(id)
+            .bind(input.group_id)
             .bind(name)
             .bind(position)
             .execute(&mut *tx)

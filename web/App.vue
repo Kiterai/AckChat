@@ -14,6 +14,7 @@ const error = ref('')
 const items = ref([])
 const settings = ref({ agents: [], connections: [], recent: [] })
 const session = ref(null)
+const draftGroupId = ref(null)
 const turns = ref([])
 const leaf = ref(null)
 const branch = ref(null)
@@ -48,7 +49,12 @@ const tree = computed(() => indexThread(turns.value))
 const path = computed(() => threadPath(tree.value, leaf.value))
 const running = computed(() => turns.value.some(turn => turn.state === 'running'))
 const branchOrdinal = computed(() => tree.value.byId.get(branch.value)?.ordinal ?? Infinity)
-const title = computed(() => items.value.find(item => item.id === session.value)?.name ?? '新規チャット')
+const currentSession = computed(() => items.value.find(item => item.id === session.value))
+const title = computed(() => currentSession.value?.name ?? '新規チャット')
+const currentGroup = computed(() => {
+  const id = session.value ? currentSession.value?.group_id : draftGroupId.value
+  return items.value.find(item => item.is_group && item.id === id)
+})
 const topItems = computed(() => items.value.filter(item => !item.group_id))
 const apiAgents = computed(() => settings.value.agents.filter(agent => agent.backend === 'api'))
 const agent = computed(() => apiAgents.value.find(item => item.id === agentId.value) ?? apiAgents.value[0])
@@ -155,6 +161,7 @@ function resetChat() {
   selection++
   source?.close()
   session.value = null
+  draftGroupId.value = null
   turns.value = []
   leaf.value = null
   branch.value = null
@@ -164,6 +171,11 @@ function resetChat() {
   retry = null
   left.value = false
   right.value = false
+}
+
+function selectDraftGroup(item) {
+  draftGroupId.value = item.id
+  left.value = false
 }
 
 async function scrollTo(id, role = 'user') {
@@ -229,7 +241,8 @@ async function send() {
   const request = selection
   const parent = branch.value ? tree.value.byId.get(branch.value).parent_id : leaf.value
   const message = {
-    session_id: session.value, parent_id: parent, prompt: draft.value, agent_id: agent.value.id,
+    session_id: session.value, group_id: session.value ? null : currentGroup.value?.id ?? null,
+    parent_id: parent, prompt: draft.value, agent_id: agent.value.id,
     connection_id: model.value.connection.id, model: model.value.name, effort: effort.value, access: 'none',
   }
   const signature = JSON.stringify(message)
@@ -450,7 +463,9 @@ onUnmounted(() => source?.close())
             @dragover.prevent @drop.stop.prevent="dropOn($event, item)" @contextmenu.prevent="editContext($event, item)">
             <input v-if="rename?.id === item.id" v-model="rename.name" maxlength="160" class="rename-input" aria-label="名前"
               @blur="saveName(item)" @keydown.enter.prevent="saveName(item)" @keydown.esc.stop="rename = null">
-            <div v-else-if="item.is_group" class="library-name"><Icon name="folder" /><span>{{ item.name }}</span></div>
+             <button v-else-if="item.is_group && !session" class="library-name" :disabled="pending"
+               :aria-pressed="currentGroup?.id === item.id" @click="selectDraftGroup(item)"><Icon name="folder" /><span>{{ item.name }}</span></button>
+             <div v-else-if="item.is_group" class="library-name"><Icon name="folder" /><span>{{ item.name }}</span></div>
             <button v-else class="library-name" @click="openSession(item.id)"><span>{{ item.name }}</span></button>
             <button v-if="rename?.id !== item.id" class="row-menu" :aria-label="`${item.name} の操作`" @click.stop="editContext($event, item)">⋯</button>
             <button v-if="rename?.id !== item.id" class="touch-handle" :aria-label="`${item.name} をドラッグして移動`"
@@ -499,6 +514,7 @@ onUnmounted(() => source?.close())
         <p v-if="!agent || !model" class="muted">設定で API エージェントとモデル接続を追加すると送信できます。</p>
         <form class="composer" :class="{ disabled: unavailable }" @submit.prevent="send">
           <div class="compose-top">
+            <span :class="{ muted: !currentGroup }">{{ currentGroup?.name ?? 'グループなし' }}</span>
             <label>過去のセッションへのアクセス
               <select :disabled="unavailable" aria-label="過去のセッションへのアクセス">
                 <option>なし</option><option disabled>セッショングループ内</option><option disabled>全て</option>

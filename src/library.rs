@@ -30,19 +30,26 @@ pub async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
     Ok(())
 }
 
-pub async fn top_position(tx: &mut Transaction<'_, Postgres>) -> Result<i64> {
+pub async fn next_position(
+    tx: &mut Transaction<'_, Postgres>,
+    group_id: Option<Uuid>,
+) -> Result<i64> {
     Ok(sqlx::query_scalar(
         "SELECT COALESCE(max(position), 0) + 1 FROM (
-            SELECT position FROM session_groups UNION ALL SELECT position FROM sessions WHERE group_id IS NULL
-         ) AS top")
-        .fetch_one(&mut **tx).await?)
+            SELECT position FROM session_groups WHERE $1 IS NULL
+            UNION ALL SELECT position FROM sessions WHERE group_id IS NOT DISTINCT FROM $1
+         ) AS siblings",
+    )
+    .bind(group_id)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 pub async fn create_group(State(app): State<App>) -> Result<StatusCode> {
     let mut tx = app.db.begin().await?;
     lock(&mut tx).await?;
     let zone = std::env::var("TZ").unwrap_or_else(|_| "UTC".into());
-    let position = top_position(&mut tx).await?;
+    let position = next_position(&mut tx, None).await?;
     sqlx::query(
         "INSERT INTO session_groups VALUES ($1, '新しいチャットフォルダ' || to_char(now() AT TIME ZONE $2, 'YYYYMMDD'), $3)")
         .bind(Uuid::new_v4()).bind(zone).bind(position).execute(&mut *tx).await?;
@@ -104,7 +111,7 @@ pub async fn rename_session(
 pub async fn remove_group(State(app): State<App>, Path(id): Path<Uuid>) -> Result<StatusCode> {
     let mut tx = app.db.begin().await?;
     lock(&mut tx).await?;
-    let position = top_position(&mut tx).await?;
+    let position = next_position(&mut tx, None).await?;
     sqlx::query(
         "WITH moved AS (SELECT id, row_number() OVER (ORDER BY position, id) AS n FROM sessions WHERE group_id = $1)
          UPDATE sessions SET group_id = NULL, position = $2 + moved.n - 1 FROM moved WHERE sessions.id = moved.id")
