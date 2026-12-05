@@ -8,32 +8,37 @@ const languages = new Set(['graphviz', 'mermaid', 'plantuml'])
 let graphviz
 let mermaid
 let nextId = 0
+let plantumlQueue = Promise.resolve()
 
 markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
   const token = tokens[index]
   const language = token.info.trim().split(/\s+/, 1)[0]
   const code = renderFence(tokens, index, options, env, renderer)
-  if (!env.diagrams || !languages.has(language) || token.content.length > 16000
-      || env.diagrams.length >= 12) return code
+  if (!env.diagrams || !languages.has(language) || token.content.length > 16000) return code
   const position = env.diagrams.push({ language, source: token.content }) - 1
   return `<div data-diagram="${position}">${code}</div>`
 }
 
 async function renderDiagram({ language, source }, signal) {
   if (language === 'plantuml') {
-    const response = await fetch('/api/diagrams/plantuml', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-AckChat': '1' },
-      body: JSON.stringify({ source }),
-      signal,
+    const image = plantumlQueue.then(async () => {
+      if (signal.aborted) throw new Error()
+      const response = await fetch('/api/diagrams/plantuml', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-AckChat': '1' },
+        body: JSON.stringify({ source }),
+        signal,
+      })
+      if (!response.ok || response.headers.get('Content-Type') !== 'image/png') throw new Error()
+      return response.blob()
     })
-    if (!response.ok || response.headers.get('Content-Type') !== 'image/png') throw new Error()
-    return response.blob()
+    plantumlQueue = image.then(() => {}, () => {})
+    return image
   }
   let svg
   if (language === 'graphviz') {
     graphviz ??= import('@viz-js/viz').then(({ instance }) => instance())
-    svg = (await graphviz).renderString(source)
+    svg = (await graphviz).renderString(source, { format: 'svg' })
   } else {
     mermaid ??= import('mermaid').then(({ default: engine }) => {
       engine.initialize({

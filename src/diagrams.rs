@@ -25,7 +25,8 @@ pub async fn plantuml(Json(Diagram { source }): Json<Diagram>) -> Result<impl In
             "図の描画が混み合っています",
         )
     })?;
-    let executable = std::env::var_os("PLANTUML_BIN").unwrap_or_else(|| "plantuml".into());
+    let jar =
+        std::env::var_os("PLANTUML_JAR").unwrap_or_else(|| "/opt/plantuml/plantuml.jar".into());
     let source = if source
         .lines()
         .any(|line| line.trim_start().starts_with("@start"))
@@ -35,10 +36,22 @@ pub async fn plantuml(Json(Diagram { source }): Json<Diagram>) -> Result<impl In
         format!("@startuml\n{source}\n@enduml\n")
     };
     let rendered = timeout(Duration::from_secs(10), async {
-        let mut child = Command::new(executable)
+        let mut command = Command::new("java");
+        command.env_clear();
+        for key in ["PATH", "SystemRoot"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        let mut child = command
+            .args([
+                "-Xmx128m",
+                "-Djava.awt.headless=true",
+                "-DPLANTUML_SECURITY_PROFILE=SANDBOX",
+                "-jar",
+            ])
+            .arg(jar)
             .args(["-pipe", "-tpng", "-charset", "UTF-8", "-failfast2"])
-            .env("PLANTUML_SECURITY_PROFILE", "SANDBOX")
-            .env("JAVA_TOOL_OPTIONS", "-Xmx128m")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

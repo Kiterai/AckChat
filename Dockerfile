@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM node:24-bookworm-slim AS web
 WORKDIR /build
 COPY web/package*.json ./
@@ -24,13 +25,16 @@ COPY tests/compose.mjs ./
 CMD ["node", "compose.mjs"]
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata plantuml graphviz fonts-noto-cjk \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata default-jre-headless graphviz fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 ackchat && mkdir /data && chown ackchat /data
 WORKDIR /app
 ENV WEB_ROOT=/app/web LISTEN_ADDR=0.0.0.0:8080
 COPY --from=server /build/target/release/ackchat /usr/local/bin/ackchat
 COPY --from=web /build/dist/ web/
+ADD --checksum=sha256:e620ae095a2ba0134d3c33fd5ae34ff01e785f3df1796c0898802b8761a033a8 \
+    https://repo.maven.apache.org/maven2/net/sourceforge/plantuml/plantuml/1.2026.6/plantuml-1.2026.6.jar /opt/plantuml/plantuml.jar
+RUN chmod 644 /opt/plantuml/plantuml.jar
 USER ackchat
 EXPOSE 8080
 CMD ["ackchat"]
