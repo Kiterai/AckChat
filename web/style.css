@@ -167,17 +167,24 @@ dialog::backdrop { background: rgb(0 0 0 / .38); }
 .picker-model-id { display: block; }
 .spinner { margin: 1rem auto; width: 1.2rem; height: 1.2rem; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .65s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+@media (width > 700px) {
+  .tree-sidebar:not(.open) { display: none; }
+}
 @media (max-width: 700px) {
   .workspace, .workspace.has-tree { grid-template-columns: minmax(0, 1fr); }
+  .workspace, .history, .library-list, .tree-list, .composer textarea { touch-action: pan-y pinch-zoom; }
   .mobile-menu { display: inline-grid; }
   .touch-handle { display: inline-block; touch-action: none; user-select: none; padding: .35rem; border: 0; background: transparent; }
   .library, .tree-sidebar {
     position: fixed; top: 0; bottom: 0; z-index: 3;
     width: min(86vw, 21rem); visibility: hidden;
+    --drawer-rest: 0;
+    transition: transform .2s ease-out, visibility .2s;
   }
-  .library { left: 0; transform: translateX(-100%); }
-  .tree-sidebar { right: 0; transform: translateX(100%); }
-  .library.open, .tree-sidebar.open { transform: none; visibility: visible; }
+  .library { left: 0; transform: translateX(calc((var(--drawer-progress, var(--drawer-rest)) - 1) * 100%)); }
+  .tree-sidebar { right: 0; transform: translateX(calc((1 - var(--drawer-progress, var(--drawer-rest))) * 100%)); }
+  .library.open, .tree-sidebar.open { --drawer-rest: 1; visibility: visible; }
+  .library.swiping, .tree-sidebar.swiping { visibility: visible; transition: none; }
   .drawer-backdrop { display: block; position: fixed; inset: 0; z-index: 2; background: rgb(0 0 0 / .32) !important; border: 0; border-radius: 0; }
   .settings { grid-template-columns: minmax(0, 1fr); }
   .settings nav { flex-direction: row; overflow: auto; }
@@ -186,4 +193,5 @@ dialog::backdrop { background: rgb(0 0 0 / .38); }
 }
 @media (prefers-reduced-motion: reduce) {
   .typing span, .spinner { animation: none; }
+  .library, .tree-sidebar { transition: none; }
 }

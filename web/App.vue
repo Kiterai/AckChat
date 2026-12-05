@@ -39,6 +39,9 @@ const touchTarget = ref(null)
 const left = ref(false)
 const right = ref(false)
 const rightWidth = ref(300)
+const leftDrawer = ref(null)
+const rightDrawer = ref(null)
+const swipe = ref(null)
 const dark = ref(localStorage.getItem('ackchat-theme') === 'dark')
 let source
 let selection = 0
@@ -435,21 +438,50 @@ function clearTouchDrag() {
 }
 
 function swipeStart(event) {
-  if (event.target.closest('.touch-handle')) return
-  touch = { x: event.touches[0].clientX, y: event.touches[0].clientY }
+  cancelSwipe()
+  if (event.touches.length !== 1 || modal.value || event.target.closest('.touch-handle')
+    || !matchMedia('(max-width: 700px)').matches) return
+  const { clientX, clientY } = event.touches[0]
+  touch = { x: clientX, y: clientY, openSide: left.value ? 'left' : right.value ? 'right' : null }
+}
+
+function updateSwipe({ clientX, clientY }) {
+  if (!touch) return
+  if (!matchMedia('(max-width: 700px)').matches) return cancelSwipe()
+  const dx = clientX - touch.x
+  if (!touch.side) {
+    const dy = clientY - touch.y
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return
+    if (Math.abs(dx) <= Math.abs(dy)) return cancelSwipe()
+    touch.side = touch.openSide ?? (dx > 0 ? 'left' : 'right')
+    touch.width = (touch.side === 'left' ? leftDrawer : rightDrawer).value.offsetWidth
+  }
+  const direction = touch.side === 'left' ? 1 : -1
+  const distance = dx * direction
+  const progress = (touch.openSide ? 1 : 0) + distance / touch.width
+  swipe.value = { side: touch.side, progress: Math.max(0, Math.min(1, progress)) }
+}
+
+function swipeMove(event) {
+  updateSwipe(event.touches[0])
+  if (swipe.value && event.cancelable) event.preventDefault()
 }
 
 function swipeEnd(event) {
-  if (!touch || !matchMedia('(max-width: 700px)').matches) return
-  const { clientX, clientY } = event.changedTouches[0]
-  const dx = clientX - touch.x
-  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(clientY - touch.y) * 1.5) {
-    if (left.value && dx < 0) left.value = false
-    else if (right.value && dx > 0) right.value = false
-    else if (touch.x < 40 && dx > 0) { left.value = true; right.value = false }
-    else if (touch.x > innerWidth - 40 && dx < 0 && session.value) { right.value = true; left.value = false }
+  updateSwipe(event.changedTouches[0])
+  if (swipe.value) {
+    if (event.cancelable) event.preventDefault()
+    const { side, progress } = swipe.value
+    const open = touch.openSide ? progress > 0.5 : progress >= 0.5
+    left.value = side === 'left' && open
+    right.value = side === 'right' && open
   }
+  cancelSwipe()
+}
+
+function cancelSwipe() {
   touch = null
+  swipe.value = null
 }
 
 function resize(event) {
@@ -476,9 +508,12 @@ onUnmounted(() => source?.close())
     </form>
   </main>
   <div v-else class="workspace" :class="{ 'has-tree': right }" :style="{ '--tree-width': `${rightWidth}px` }"
-    @click="context = null" @keydown.esc="context = null" @touchstart.passive="swipeStart" @touchend.passive="swipeEnd">
-    <button v-if="left || right" class="drawer-backdrop" aria-label="サイドバーを閉じる" @click="left = right = false"></button>
-    <aside class="library" :class="{ open: left }">
+    @click="context = null" @keydown.esc="context = null" @touchstart.passive="swipeStart"
+    @touchmove="swipeMove" @touchend="swipeEnd" @touchcancel="cancelSwipe">
+    <button v-if="left || right || swipe" class="drawer-backdrop"
+      :style="{ opacity: swipe?.progress }" aria-label="サイドバーを閉じる" @click="left = right = false"></button>
+    <aside ref="leftDrawer" class="library" :class="{ open: left, swiping: swipe?.side === 'left' }"
+      :style="swipe?.side === 'left' ? { '--drawer-progress': swipe.progress } : null">
       <header>
         <div class="bar"><h1>AckChat</h1><button class="icon-button" :aria-label="dark ? 'ライトモード' : 'ダークモード'" @click="dark = !dark"><Icon :name="dark ? 'sun' : 'moon'" /></button></div>
         <hr>
@@ -580,7 +615,8 @@ onUnmounted(() => source?.close())
       </div>
     </main>
 
-    <aside v-if="right" class="tree-sidebar open">
+    <aside ref="rightDrawer" class="tree-sidebar" :class="{ open: right, swiping: swipe?.side === 'right' }"
+      :style="swipe?.side === 'right' ? { '--drawer-progress': swipe.progress } : null">
       <div class="resize-handle" aria-hidden="true" @pointerdown="resize"></div>
       <header class="bar"><strong>分岐ツリー</strong><button class="icon-button" aria-label="ツリーを閉じる" @click="right = false">×</button></header>
       <nav class="tree-list" aria-label="分岐">
