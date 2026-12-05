@@ -184,6 +184,14 @@ article { margin: .75rem 0 1.7rem; }
 .message-markdown dt { text-align: center; }
 .message-markdown dd { margin: 0; text-align: left; }
 .message-markdown .math-block { display: block; overflow-x: auto; margin-block: .65rem; }
+.message-markdown .math-inline { margin-inline: .25em; }
+.math-menu {
+  position: fixed; inset: auto; margin: 0; width: max-content; min-width: 10rem;
+  padding: .3rem; color: var(--text); background: var(--background);
+  border: 1px solid var(--line); border-radius: .45rem;
+}
+.math-menu button { width: 100%; text-align: left; border: 0; }
+.math-copy-status { padding: .35rem .5rem; }
 .message-markdown img {
   width: auto;
   height: auto;

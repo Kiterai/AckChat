@@ -23,6 +23,14 @@ test('display formulas work in prose and do not consume the next block', () => {
   assert.match(html, /。\s*<span class="math-block">/)
 })
 
+test('formulas keep the TeX source separately from rendered markup', () => {
+  const formulas = []
+  const html = markdown.render('前 $ x_i $ 後\n\n$$\na=b+c\n$$', { formulas })
+  assert.deepEqual(formulas, [' x_i ', '\na=b+c\n'])
+  assert.match(html, /<span class="math-inline" data-math="0" tabindex="0">/)
+  assert.match(html, /<span class="math-block" data-math="1" tabindex="0">/)
+})
+
 test('math colons do not split definitions, including across soft line breaks', () => {
   const html = markdown.render('$a : b\nc : d$\n\n$a : b$ : 比\n値 : $x$')
   assert.deepEqual(mathModes(html), ['inline', 'inline', 'inline'])

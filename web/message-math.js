@@ -79,8 +79,8 @@ function displayMath(state, startLine, endLine, silent) {
   return false
 }
 
-function renderMath(source, displayMode) {
-  return katex.renderToString(source, {
+function renderMath(token, displayMode, env) {
+  const math = katex.renderToString(token.content, {
     displayMode,
     output: 'mathml',
     throwOnError: false,
@@ -88,6 +88,9 @@ function renderMath(source, displayMode) {
     maxExpand: 1000,
     maxSize: 20,
   })
+  const target = env.formulas ? ` data-math="${env.formulas.push(token.content) - 1}" tabindex="0"` : ''
+  const style = displayMode ? 'math-block' : 'math-inline'
+  return `<span class="${style}"${target}>${math}</span>${token.block ? '\n' : ''}`
 }
 
 export default function messageMath(markdown) {
@@ -95,10 +98,6 @@ export default function messageMath(markdown) {
   markdown.block.ruler.after('blockquote', 'math_display', displayMath, {
     alt: ['paragraph', 'reference', 'blockquote', 'list'],
   })
-  markdown.renderer.rules.math_inline = (tokens, index) => renderMath(tokens[index].content, false)
-  markdown.renderer.rules.math_display = (tokens, index) => {
-    const token = tokens[index]
-    const math = renderMath(token.content, true)
-    return `<span class="math-block">${math}</span>${token.block ? '\n' : ''}`
-  }
+  markdown.renderer.rules.math_inline = (tokens, index, _, env) => renderMath(tokens[index], false, env)
+  markdown.renderer.rules.math_display = (tokens, index, _, env) => renderMath(tokens[index], true, env)
 }

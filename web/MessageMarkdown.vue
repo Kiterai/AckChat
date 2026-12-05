@@ -57,19 +57,91 @@ async function renderDiagram({ language, source }, signal) {
 </script>
 
 <script setup>
-import { computed, ref, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 
 const props = defineProps({ text: String, running: Boolean })
 const root = ref(null)
+const mathMenu = ref(null)
+const copyButton = ref(null)
+const copyStatus = ref('')
+let activeFormula
+let statusTimer
 const rendered = computed(() => {
   const diagrams = props.running ? null : []
-  const html = DOMPurify.sanitize(markdown.render(props.text ?? '', { diagrams }), {
+  const formulas = []
+  const html = DOMPurify.sanitize(markdown.render(props.text ?? '', { diagrams, formulas }), {
     // KaTeX stores the TeX source in MathML annotations. Drop their text too.
     FORBID_TAGS: ['annotation'],
     ADD_FORBID_CONTENTS: ['annotation'],
   })
-  return { html, diagrams }
+  return { html, diagrams, formulas }
 })
+
+function closeMathMenu() {
+  clearTimeout(statusTimer)
+  activeFormula = null
+  mathMenu.value?.hidePopover()
+}
+
+async function openMathMenu(event) {
+  const formula = event.target.closest('[data-math]')
+  if (!formula || !root.value.contains(formula)) return
+  const source = rendered.value.formulas[Number(formula.dataset.math)]
+  if (source === undefined) return
+  event.preventDefault()
+  closeMathMenu()
+  const selection = { source }
+  activeFormula = selection
+  copyStatus.value = ''
+  const rect = formula.getBoundingClientRect()
+  const fromKeyboard = event.clientX === 0 && event.clientY === 0
+  await nextTick()
+  if (activeFormula !== selection) return
+  const menu = mathMenu.value
+  menu.showPopover()
+  const x = fromKeyboard ? rect.left : event.clientX
+  const y = fromKeyboard ? rect.bottom : event.clientY
+  menu.style.left = `${Math.max(0, Math.min(x, innerWidth - menu.offsetWidth))}px`
+  menu.style.top = `${Math.max(0, Math.min(y, innerHeight - menu.offsetHeight))}px`
+  copyButton.value.focus({ preventScroll: true })
+}
+
+async function copyMath() {
+  const formula = activeFormula
+  if (!formula) return
+  let copied = false
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(formula.source)
+      copied = true
+    }
+  } catch {
+    // The selection-based fallback also works on self-hosted HTTP.
+  }
+  if (activeFormula !== formula || !mathMenu.value?.matches(':popover-open')) return
+  if (!copied) {
+    const field = document.createElement('textarea')
+    field.value = formula.source
+    field.readOnly = true
+    field.style.cssText = 'position: absolute; inset: 0; opacity: 0; pointer-events: none;'
+    mathMenu.value.append(field)
+    try {
+      field.select()
+      copied = document.execCommand('copy')
+    } catch {
+      copied = false
+    } finally {
+      field.remove()
+      copyButton.value.focus({ preventScroll: true })
+    }
+  }
+  copyStatus.value = copied ? 'コピーしました' : 'コピーできませんでした'
+  clearTimeout(statusTimer)
+  statusTimer = setTimeout(closeMathMenu, 1500)
+}
+
+watch(rendered, closeMathMenu)
+onBeforeUnmount(closeMathMenu)
 
 watchEffect(cleanup => {
   const element = root.value
@@ -101,5 +173,9 @@ watchEffect(cleanup => {
 </script>
 
 <template>
-  <div ref="root" class="message-markdown" v-html="rendered.html"></div>
+  <div ref="root" class="message-markdown" @contextmenu="openMathMenu" v-html="rendered.html"></div>
+  <div ref="mathMenu" class="math-menu" popover>
+    <button ref="copyButton" type="button" v-show="!copyStatus" @click="copyMath">コードをコピー</button>
+    <div v-show="copyStatus" class="math-copy-status" role="status">{{ copyStatus }}</div>
+  </div>
 </template>
