@@ -573,7 +573,9 @@ onUnmounted(() => source?.close())
               <div v-if="turn.state === 'running'" class="typing" role="status" aria-label="回答生成中"><span>・</span><span>・</span><span>・</span></div>
               <p v-if="turn.error" class="error" role="alert">{{ turn.error }}</p>
               <div class="metadata">
-                <span>{{ turn.agent.name }}</span><span>{{ turn.model }}</span>
+                <Icon name="pen-nib" />
+                <span class="metadata-name" :title="turn.agent.name">{{ turn.agent.name }}</span>
+                <span class="metadata-name" :title="turn.model">{{ turn.model }}</span>
                 <span>{{ turn.effort === 'default' ? 'Default' : turn.effort }}</span>
                 <button @click="detail = turn.agent; modal = 'detail'">詳細</button>
                 <span v-if="turn.elapsed_ms !== null">{{ (turn.elapsed_ms / 1000).toFixed(1) }}秒</span>

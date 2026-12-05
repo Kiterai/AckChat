@@ -5,6 +5,7 @@ defineProps({ name: String })
 <template>
   <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
     <path v-if="name === 'edit'" d="M5 16v3h3L19 8l-3-3Zm9-9 3 3" />
+    <path v-else-if="name === 'pen-nib'" d="m16 3 5 5-3 3-5-5ZM13 6l-6 2-4 13 13-4 2-6M3 21l7-7m0 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0" />
     <path v-else-if="name === 'folder'" d="M3 19V5h7l2 2h9v12Z" />
     <g v-else-if="name === 'search'"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></g>
     <path v-else-if="name === 'moon'" d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z" />

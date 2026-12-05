@@ -111,7 +111,9 @@ article { margin: .75rem 0 1.7rem; }
 .versions, .metadata { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; color: var(--muted); font-size: .85rem; }
 .tool-call { margin: .4rem 0; font-size: .85rem; overflow-wrap: anywhere; }
 .versions button, .metadata button { background: transparent; border: 0; padding: .18rem .35rem; }
-.metadata { margin-top: .4rem; }
+.metadata { margin-top: .4rem; flex-wrap: nowrap; white-space: nowrap; }
+.metadata svg { width: 1em; height: 1em; }
+.metadata-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .typing span { color: var(--muted); animation: pulse 1.35s infinite; }
 .typing span:nth-child(2) { animation-delay: .2s; }
 .typing span:nth-child(3) { animation-delay: .4s; }
