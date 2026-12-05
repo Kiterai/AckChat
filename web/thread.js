@@ -34,3 +34,14 @@ export function threadPath(tree, id) {
   for (let turn = tree.byId.get(id); turn; turn = tree.byId.get(turn.parent_id)) path.push(turn)
   return path.reverse()
 }
+
+export function answerParts({ answer, tool_calls = [] }) {
+  let offset = 0
+  const parts = tool_calls.map(call => {
+    const text = answer.slice(offset, call.offset)
+    offset = call.offset
+    return { text, call }
+  })
+  parts.push({ text: answer.slice(offset) })
+  return parts
+}

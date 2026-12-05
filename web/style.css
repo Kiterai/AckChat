@@ -109,6 +109,7 @@ article { margin: .75rem 0 1.7rem; }
 .message-markdown pre { white-space: pre-wrap; }
 .message-markdown img { display: block; max-width: 100%; height: auto; }
 .versions, .metadata { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; color: var(--muted); font-size: .85rem; }
+.tool-call { margin: .4rem 0; font-size: .85rem; overflow-wrap: anywhere; }
 .versions button, .metadata button { background: transparent; border: 0; padding: .18rem .35rem; }
 .metadata { margin-top: .4rem; }
 .typing span { color: var(--muted); animation: pulse 1.35s infinite; }

@@ -9,9 +9,10 @@ use axum::{
     http::StatusCode,
     response::sse::{Event, KeepAlive, Sse},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     convert::Infallible,
     time::{Duration, Instant},
 };
@@ -299,34 +300,50 @@ impl Provider {
             }
             tools
         });
-        let mut answer = String::new();
+        let mut output = TurnOutput::default();
+        let search_provider = agent.map(|agent| agent.web_search_provider.as_str());
         let mut remaining_calls = 8;
         for request in 1..=8 {
             let round = self
-                .stream_round(&messages, instructions, effort, turn, &tools, &mut answer)
+                .stream_round(
+                    &messages,
+                    instructions,
+                    effort,
+                    turn,
+                    &tools,
+                    search_provider,
+                    &mut output,
+                )
                 .await?;
             let calls = round.calls(anthropic);
             if calls.is_empty() && !round.paused {
-                return Ok(answer);
+                return Ok(output.answer);
             }
             if calls.len() > remaining_calls || request == 8 {
                 return Err("ツール呼び出しの上限を超えました".into());
             }
             remaining_calls -= calls.len();
             let mut results = Vec::new();
-            for call in calls {
-                let output = self.run_tool(agent, call, anthropic).await;
+            for (index, call) in calls {
+                let result = self.run_tool(agent, call).await;
+                if let Some(id) = turn
+                    && let Some(detail) = information_detail(call, &result)
+                    && let Some(&position) = round.summary_positions.get(&index)
+                {
+                    output.tool_calls[position].detail = Some(detail.replace('\0', ""));
+                    self.save(id, &output).await?;
+                }
                 if anthropic {
                     let id = call["id"]
                         .as_str()
                         .ok_or("ツール呼び出し ID がありません")?;
-                    results.push(json!({ "type": "tool_result", "tool_use_id": id, "content": output.to_string(),
-                        "is_error": output.get("error").is_some() }));
+                    results.push(json!({ "type": "tool_result", "tool_use_id": id, "content": result.to_string(),
+                        "is_error": result.get("error").is_some() }));
                 } else {
                     let id = call["call_id"]
                         .as_str()
                         .ok_or("ツール呼び出し ID がありません")?;
-                    results.push(json!({ "type": "function_call_output", "call_id": id, "output": output.to_string() }));
+                    results.push(json!({ "type": "function_call_output", "call_id": id, "output": result.to_string() }));
                 }
             }
             if anthropic {
@@ -342,7 +359,7 @@ impl Provider {
         Err("ツール呼び出しの上限を超えました".into())
     }
 
-    async fn run_tool(&self, agent: Option<&Agent>, call: &Value, anthropic: bool) -> Value {
+    async fn run_tool(&self, agent: Option<&Agent>, call: &Value) -> Value {
         let Some(agent) = agent else {
             return json!({ "error": "Tool is disabled" });
         };
@@ -366,16 +383,7 @@ impl Provider {
                 "provider": self.connection.kind
             }),
             "web_search" if agent.web_search_enabled && agent.web_search_provider != "native" => {
-                let parsed;
-                let input = if anthropic {
-                    &call["input"]
-                } else {
-                    parsed = serde_json::from_str::<Value>(
-                        call["arguments"].as_str().unwrap_or_default(),
-                    )
-                    .unwrap_or(Value::Null);
-                    &parsed
-                };
+                let input = tool_input(call);
                 let query = input["query"].as_str().unwrap_or_default();
                 crate::web_search::search(&self.app.http, &agent.web_search_provider, query).await
             }
@@ -390,7 +398,8 @@ impl Provider {
         effort: Option<&str>,
         turn: Option<Uuid>,
         tools: &[Value],
-        output: &mut String,
+        search_provider: Option<&str>,
+        output: &mut TurnOutput,
     ) -> std::result::Result<ToolRound, String> {
         let base = self.connection.base.trim_end_matches('/');
         let request = if self.connection.kind == "anthropic" {
@@ -461,7 +470,7 @@ impl Provider {
         let mut pending = Vec::new();
         let mut event = String::new();
         let mut last_save = Instant::now() - Duration::from_secs(1);
-        let mut saved_len = output.len();
+        let mut dirty = false;
         let mut finished = false;
         let mut failure = None;
         loop {
@@ -475,6 +484,7 @@ impl Provider {
             };
             pending.extend_from_slice(&chunk);
             let mut consumed = 0;
+            let mut summaries_changed = false;
             while let Some(end) = pending[consumed..].iter().position(|&byte| byte == b'\n') {
                 let line = &pending[consumed..consumed + end];
                 consumed += end + 1;
@@ -484,25 +494,32 @@ impl Provider {
                         let kind = value["type"].as_str().unwrap_or_default();
                         if !tools.is_empty() {
                             round.observe(kind, &value);
+                            summaries_changed |=
+                                round.observe_summaries(kind, &value, search_provider, output);
                         }
-                        match kind {
+                        let text = match kind {
                             "response.output_text.delta" | "response.refusal.delta" => {
-                                output.push_str(value["delta"].as_str().unwrap_or_default());
+                                &value["delta"]
                             }
                             "content_block_delta" if value["delta"]["type"] == "text_delta" => {
-                                output
-                                    .push_str(value["delta"]["text"].as_str().unwrap_or_default());
+                                &value["delta"]["text"]
                             }
                             "content_block_start" if value["content_block"]["type"] == "text" => {
-                                output.push_str(
-                                    value["content_block"]["text"].as_str().unwrap_or_default(),
-                                );
+                                &value["content_block"]["text"]
                             }
-                            "response.completed" | "message_stop" => finished = true,
+                            "response.completed" | "message_stop" => {
+                                finished = true;
+                                &Value::Null
+                            }
                             "response.failed" | "response.incomplete" | "error" => {
                                 failure = Some("モデルが回答を完了できませんでした");
+                                &Value::Null
                             }
-                            _ => {}
+                            _ => &Value::Null,
+                        };
+                        if let Some(text) = text.as_str().filter(|text| !text.is_empty()) {
+                            output.answer.extend(text.chars().filter(|&ch| ch != '\0'));
+                            dirty = true;
                         }
                     }
                     event.clear();
@@ -516,7 +533,8 @@ impl Provider {
                 }
             }
             pending.drain(..consumed);
-            if output.len() > 2 * 1024 * 1024
+            dirty |= summaries_changed;
+            if output.answer.len() > 2 * 1024 * 1024
                 || pending.len() + event.len() > 4 * 1024 * 1024
                 || round.bytes > 4 * 1024 * 1024
             {
@@ -524,20 +542,20 @@ impl Provider {
                 break;
             }
             if let Some(id) = turn
-                && output.len() != saved_len
-                && last_save.elapsed() >= Duration::from_millis(150)
+                && dirty
+                && (summaries_changed || last_save.elapsed() >= Duration::from_millis(150))
             {
                 self.save(id, output).await?;
                 last_save = Instant::now();
-                saved_len = output.len();
+                dirty = false;
             }
             if finished || failure.is_some() {
                 break;
             }
         }
         if let Some(id) = turn
-            && output.len() != saved_len
-            && output.len() <= 2 * 1024 * 1024
+            && dirty
+            && output.answer.len() <= 2 * 1024 * 1024
         {
             self.save(id, output).await?;
         }
@@ -550,10 +568,11 @@ impl Provider {
         Ok(round)
     }
 
-    async fn save(&self, id: Uuid, answer: &str) -> std::result::Result<(), String> {
-        let updated = sqlx::query("UPDATE turns SET answer = $2 WHERE id = $1")
+    async fn save(&self, id: Uuid, output: &TurnOutput) -> std::result::Result<(), String> {
+        let updated = sqlx::query("UPDATE turns SET answer = $2, tool_calls = $3 WHERE id = $1")
             .bind(id)
-            .bind(answer.replace('\0', ""))
+            .bind(&output.answer)
+            .bind(sqlx::types::Json(&output.tool_calls))
             .execute(&self.app.db)
             .await
             .map_err(|_| "回答を保存できません")?;
@@ -616,16 +635,116 @@ fn web_search_tool(anthropic: bool, provider: &str) -> Value {
     )
 }
 
+fn tool_input(call: &Value) -> Value {
+    if let Some(arguments) = call["arguments"].as_str() {
+        serde_json::from_str(arguments).unwrap_or(Value::Null)
+    } else {
+        call["input"].clone()
+    }
+}
+
+fn information_detail(call: &Value, result: &Value) -> Option<String> {
+    if let Some(error) = result["error"].as_str()
+        && matches!(
+            call["name"].as_str(),
+            Some("get_current_time" | "get_model_info")
+        )
+    {
+        return Some(error.to_owned());
+    }
+    match call["name"].as_str()? {
+        "get_current_time" => Some(format!(
+            "{} ({})",
+            result["local_time"].as_str()?,
+            result["time_zone"].as_str()?,
+        )),
+        "get_model_info" => {
+            let id = result["model_id"].as_str()?;
+            let name = result["display_name"].as_str()?;
+            Some(if name == id {
+                id.to_owned()
+            } else {
+                format!("{name} ({id})")
+            })
+        }
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct TurnOutput {
+    answer: String,
+    tool_calls: Vec<ToolSummary>,
+}
+
+#[derive(Serialize)]
+struct ToolSummary {
+    // JavaScript slices the answer at this UTF-16 offset.
+    offset: usize,
+    label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+fn tool_summary(item: &Value, search_provider: Option<&str>) -> Option<(String, Option<String>)> {
+    let kind = item["type"].as_str()?;
+    let name = match kind {
+        "tool_use" | "server_tool_use" => item["name"].as_str()?,
+        "web_search_call" => "web_search",
+        _ => {
+            let fallback = kind.strip_suffix("_call")?;
+            item["name"].as_str().unwrap_or(fallback)
+        }
+    };
+    let summary = match name {
+        "web_search" => {
+            let provider = match (kind, search_provider) {
+                ("web_search_call" | "server_tool_use", _) => "モデル組み込み",
+                (_, Some("tavily")) => "Tavily",
+                (_, Some("exa")) => "Exa",
+                (_, Some("firecrawl")) => "FireCrawl",
+                (_, Some("brave")) => "Brave Search",
+                _ => "Web",
+            };
+            let input = tool_input(item);
+            let query = item["action"]["query"]
+                .as_str()
+                .or_else(|| input["query"].as_str());
+            let detail = query.map(str::to_owned).or_else(|| {
+                let queries = item["action"]["queries"].as_array()?;
+                Some(
+                    queries
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" / "),
+                )
+            });
+            (
+                format!("{provider}検索"),
+                detail
+                    .map(|query| query.trim().replace('\0', ""))
+                    .filter(|query| !query.is_empty()),
+            )
+        }
+        "get_current_time" => ("時刻取得:".to_owned(), None),
+        "get_model_info" => ("モデル取得:".to_owned(), None),
+        _ => (name.replace('\0', ""), None),
+    };
+    Some(summary)
+}
+
 #[derive(Default)]
 struct ToolRound {
     items: Vec<Value>,
+    summary_positions: HashMap<usize, usize>,
     partial_input: String,
     bytes: usize,
     paused: bool,
 }
 
 impl ToolRound {
-    fn calls(&self, anthropic: bool) -> Vec<&Value> {
+    fn calls(&self, anthropic: bool) -> Vec<(usize, &Value)> {
         let kind = if anthropic {
             "tool_use"
         } else {
@@ -633,8 +752,60 @@ impl ToolRound {
         };
         self.items
             .iter()
-            .filter(|item| item["type"] == kind)
+            .enumerate()
+            .filter(|(_, item)| item["type"] == kind)
             .collect()
+    }
+
+    fn observe_summaries(
+        &mut self,
+        kind: &str,
+        value: &Value,
+        search_provider: Option<&str>,
+        output: &mut TurnOutput,
+    ) -> bool {
+        let mut record = |index, item: &Value| {
+            let Some((label, detail)) = tool_summary(item, search_provider) else {
+                return false;
+            };
+            if let Some(&position) = self.summary_positions.get(&index) {
+                let summary = &mut output.tool_calls[position];
+                if detail.is_some() && summary.detail != detail {
+                    summary.detail = detail;
+                    return true;
+                }
+                return false;
+            }
+            self.summary_positions
+                .insert(index, output.tool_calls.len());
+            output.tool_calls.push(ToolSummary {
+                offset: output.answer.encode_utf16().count(),
+                label,
+                detail,
+            });
+            true
+        };
+        match kind {
+            "response.output_item.added" | "response.output_item.done" => value["output_index"]
+                .as_u64()
+                .is_some_and(|index| record(index as usize, &value["item"])),
+            "content_block_start" | "content_block_stop" => {
+                let Some(index) = value["index"].as_u64().map(|index| index as usize) else {
+                    return false;
+                };
+                self.items
+                    .get(index)
+                    .is_some_and(|item| record(index, item))
+            }
+            "response.completed" => {
+                let mut changed = false;
+                for (index, item) in self.items.iter().enumerate() {
+                    changed |= record(index, item);
+                }
+                changed
+            }
+            _ => false,
+        }
     }
 
     fn observe(&mut self, kind: &str, value: &Value) {
@@ -721,6 +892,73 @@ mod tool_tests {
     }
 
     #[test]
+    fn responses_updates_the_search_query_without_moving_or_duplicating_the_call() {
+        let mut output = TurnOutput {
+            answer: "検索前🔎".into(),
+            ..Default::default()
+        };
+        let mut round = ToolRound::default();
+        assert!(round.observe_summaries(
+            "response.output_item.added",
+            &json!({
+                "output_index": 0,
+                "item": { "type": "web_search_call", "status": "in_progress" }
+            }),
+            Some("native"),
+            &mut output,
+        ));
+        let item =
+            json!({"type": "web_search_call", "action": {"type": "search", "query": "検索語"}});
+        assert!(round.observe_summaries(
+            "response.output_item.done",
+            &json!({"output_index": 0, "item": item}),
+            Some("native"),
+            &mut output,
+        ));
+        output.answer.push_str("検索後");
+        let done = json!({ "response": { "output": [item, {"type": "message"}] } });
+        round.observe("response.completed", &done);
+        assert!(!round.observe_summaries("response.completed", &done, Some("native"), &mut output));
+        assert_eq!(
+            json!(output.tool_calls),
+            json!([{ "offset": 5, "label": "モデル組み込み検索", "detail": "検索語" }])
+        );
+    }
+
+    #[test]
+    fn anthropic_shows_the_streamed_query_for_native_and_external_search() {
+        for (tool_type, provider, label) in [
+            ("server_tool_use", "native", "モデル組み込み検索"),
+            ("tool_use", "tavily", "Tavily検索"),
+        ] {
+            let mut output = TurnOutput::default();
+            let mut round = ToolRound::default();
+            for (kind, event) in [
+                (
+                    "content_block_start",
+                    json!({
+                        "index": 0, "content_block": { "type": tool_type, "name": "web_search", "input": {} }
+                    }),
+                ),
+                (
+                    "content_block_delta",
+                    json!({
+                        "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"query\":\"検索語\"}" }
+                    }),
+                ),
+                ("content_block_stop", json!({"index": 0})),
+            ] {
+                round.observe(kind, &event);
+                round.observe_summaries(kind, &event, Some(provider), &mut output);
+            }
+            assert_eq!(
+                json!(output.tool_calls),
+                json!([{ "offset": 0, "label": label, "detail": "検索語" }])
+            );
+        }
+    }
+
+    #[test]
     fn responses_keeps_reasoning_and_call_ids_for_stateless_continuation() {
         let output = json!([
             {"type": "reasoning", "id": "rs_1", "encrypted_content": "signed"},
@@ -731,7 +969,7 @@ mod tool_tests {
             "response.completed",
             &json!({ "response": { "output": output } }),
         );
-        assert_eq!(round.calls(false)[0]["call_id"], "call_1");
+        assert_eq!(round.calls(false)[0].1["call_id"], "call_1");
         assert_eq!(round.items, output.as_array().unwrap().clone());
     }
 
@@ -770,8 +1008,8 @@ mod tool_tests {
         }
         assert_eq!(round.items[0]["thinking"], "reasoning");
         assert_eq!(round.items[0]["signature"], "signed");
-        assert_eq!(round.calls(true)[0]["id"], "tool_1");
-        assert_eq!(round.calls(true)[0]["input"], json!({}));
+        assert_eq!(round.calls(true)[0].1["id"], "tool_1");
+        assert_eq!(round.calls(true)[0].1["input"], json!({}));
     }
 }
 
@@ -787,9 +1025,13 @@ pub async fn stream(
             }
             loop {
                 let result: std::result::Result<Option<Value>, _> = sqlx::query_scalar(
-                "SELECT jsonb_build_object('answer', answer, 'state', state, 'error', error, 'elapsed_ms', elapsed_ms)
-                 FROM turns WHERE id = $1")
-                .bind(id).fetch_optional(&app.db).await;
+                    "SELECT jsonb_build_object('answer', answer, 'tool_calls', tool_calls,
+                                           'state', state, 'error', error, 'elapsed_ms', elapsed_ms)
+                 FROM turns WHERE id = $1",
+                )
+                .bind(id)
+                .fetch_optional(&app.db)
+                .await;
                 let value = match result {
                     Ok(Some(value)) => value,
                     Ok(None) => json!({ "state": "error", "error": "対象が見つかりません" }),

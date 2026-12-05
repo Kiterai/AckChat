@@ -6,7 +6,7 @@ import MessageMarkdown from './MessageMarkdown.vue'
 import Modal from './Modal.vue'
 import Search from './Search.vue'
 import Settings from './Settings.vue'
-import { indexThread, latestLeaf, threadPath } from './thread'
+import { answerParts, indexThread, latestLeaf, threadPath } from './thread'
 
 const email = ref('')
 const ready = ref(false)
@@ -526,7 +526,10 @@ onUnmounted(() => source?.close())
               </div>
             </div>
             <div :id="`assistant-${turn.id}`" class="answer">
-              <MessageMarkdown v-if="turn.answer" :text="turn.answer" :running="turn.state === 'running'" />
+              <template v-for="(part, index) in answerParts(turn)" :key="index">
+                <MessageMarkdown v-if="part.text" :text="part.text" :running="turn.state === 'running'" />
+                <p v-if="part.call" class="tool-call muted">{{ part.call.label }}{{ part.call.detail ? ` ${part.call.detail}` : '' }}</p>
+              </template>
               <div v-if="turn.state === 'running'" class="typing" role="status" aria-label="回答生成中"><span>・</span><span>・</span><span>・</span></div>
               <p v-if="turn.error" class="error" role="alert">{{ turn.error }}</p>
               <div class="metadata">
