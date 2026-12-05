@@ -772,9 +772,9 @@ onUnmounted(() => {
                 <Icon name="pen-nib" />
                 <span class="metadata-name" :title="turn.agent.name">{{ turn.agent.name }}</span>
                  <span class="metadata-name" :title="turn.model">{{ turn.model_display_name ?? turn.model }}</span>
-                <span>{{ turn.effort === 'default' ? 'Default' : turn.effort }}</span>
+                 <span>{{ turn.effort === 'default' ? 'Default' : turn.effort }}</span>
+                 <span v-if="turn.elapsed_ms !== null">{{ (turn.elapsed_ms / 1000).toFixed(1) }}秒</span>
                  <button @click="detail = turn; modal = 'detail'">詳細</button>
-                <span v-if="turn.elapsed_ms !== null">{{ (turn.elapsed_ms / 1000).toFixed(1) }}秒</span>
               </div>
             </div>
           </article>
