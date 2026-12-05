@@ -12,8 +12,15 @@
 - OpenAI API互換モデルによるチャット
     - Responses APIを使用、Chat Completions APIについては使用しない
 - モデル取得
+    - OpenAI OAuth: /models エンドポイントを使用
+        - モデルID: "id"
+        - モデル表示名: "display_name"
     - OpenAI API互換: /models エンドポイントを使用
+        - モデルID: "id"
+        - モデル表示名: "id"
     - Anthropic API: /v1/models エンドポイントを使用
+        - モデルID: "id"
+        - モデル表示名: "display_name"
 
 ## 未決定
 
