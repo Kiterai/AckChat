@@ -67,7 +67,7 @@ async function mockResponses(request, response) {
     }
     modelRequests++
     response.writeHead(200, { 'Content-Type': 'application/json' })
-      .end(JSON.stringify({ data: [{ id: 'verification-model' }] }))
+      .end(JSON.stringify({ data: [{ id: 'verification-model', display_name: '検証用モデル' }] }))
     return
   }
   assert.equal(request.method, 'POST')
@@ -145,6 +145,7 @@ async function verifyChat() {
   const settings = await request('/api/agents')
   assert.equal(settings.connections[0].secret, undefined)
   assert.deepEqual(settings.connections[0].models, ['verification-model'])
+  assert.deepEqual(settings.connections[0].model_names, { 'verification-model': '検証用モデル' })
   const first = await submit(settings, firstPrompt, null, null, 'done', folder.id)
   assert.equal(requests.filter(body => !body.max_output_tokens).length, 1)
   const library = await libraryWithSummary(first.session_id)
@@ -190,6 +191,7 @@ async function verifyPersistence() {
   const settings = await request('/api/agents')
   assert.equal(settings.agents[0].name, '変更後の定義')
   assert.equal(settings.connections[0].models[0], 'verification-model')
+  assert.equal(settings.connections[0].model_names['verification-model'], '検証用モデル')
   await submit(settings, '再起動後の確認', session.id, turns[1].id)
   assert.equal(modelRequests, 0, 'the unexpired cache survives an app restart')
   await request(`/api/groups/${session.group_id}`, { method: 'DELETE', status: 204 })

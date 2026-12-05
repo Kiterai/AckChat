@@ -58,12 +58,20 @@ const currentGroup = computed(() => {
 const topItems = computed(() => items.value.filter(item => !item.group_id))
 const apiAgents = computed(() => settings.value.agents.filter(agent => agent.backend === 'api'))
 const agent = computed(() => apiAgents.value.find(item => item.id === agentId.value) ?? apiAgents.value[0])
-const models = computed(() => settings.value.connections.flatMap(connection => connection.models.map(name => ({
-  id: `${connection.id}:${name}`, name, connection,
-}))))
+const modelConnections = computed(() => settings.value.connections.map(connection => ({
+  id: connection.id,
+  name: modelConnectionName(connection),
+  models: connection.models.map(modelId => ({
+    id: `${connection.id}:${modelId}`,
+    modelId,
+    name: Object.hasOwn(connection.model_names ?? {}, modelId) ? connection.model_names[modelId] : modelId,
+    connection,
+  })),
+})))
+const models = computed(() => modelConnections.value.flatMap(connection => connection.models))
 const model = computed(() => models.value.find(item => item.id === modelId.value) ?? models.value[0])
 const efforts = computed(() => model.value?.connection.kind === 'responses'
-  && ['gpt-5', 'gpt-5-mini', 'gpt-5-nano'].includes(model.value.name)
+  && ['gpt-5', 'gpt-5-mini', 'gpt-5-nano'].includes(model.value.modelId)
   ? ['default', 'minimal', 'low', 'medium', 'high'] : ['default'])
 const choices = computed(() => modal.value === 'agent' ? apiAgents.value : models.value)
 const recentChoices = computed(() => {
@@ -72,7 +80,13 @@ const recentChoices = computed(() => {
     .map(row => modal.value === 'agent' ? row.agent_id : `${row.connection_id}:${row.model}`)
   return [...new Set(ids)].map(id => choices.value.find(item => item.id === id)).filter(Boolean).slice(0, 5)
 })
-const shownChoices = computed(() => choices.value.filter(item => item.name.includes(filter.value))
+const shownAgents = computed(() => apiAgents.value.filter(item => item.name.includes(filter.value))
+  .sort((a, b) => a.name.localeCompare(b.name)))
+const shownModelConnections = computed(() => modelConnections.value.map(connection => ({
+  ...connection,
+  models: connection.models.filter(item => item.name.includes(filter.value))
+    .sort((a, b) => a.modelId.localeCompare(b.modelId)),
+})).filter(connection => connection.models.length)
   .sort((a, b) => a.name.localeCompare(b.name)))
 const unavailable = computed(() => running.value || pending.value || !agent.value || !model.value)
 
@@ -102,6 +116,11 @@ async function reloadLibrary() {
 
 async function reloadSettings() {
   settings.value = await api('/agents')
+}
+
+function modelConnectionName({ kind, base }) {
+  const name = kind === 'anthropic' ? 'Anthropic' : 'OpenAI互換API'
+  return `${name} (${base})`
 }
 
 async function openModelPicker() {
@@ -243,7 +262,7 @@ async function send() {
   const message = {
     session_id: session.value, group_id: session.value ? null : currentGroup.value?.id ?? null,
     parent_id: parent, prompt: draft.value, agent_id: agent.value.id,
-    connection_id: model.value.connection.id, model: model.value.name, effort: effort.value, access: 'none',
+    connection_id: model.value.connection.id, model: model.value.modelId, effort: effort.value, access: 'none',
   }
   const signature = JSON.stringify(message)
   if (retry?.signature !== signature) retry = { signature, id: crypto.randomUUID?.() ?? uuid() }
@@ -578,11 +597,26 @@ onUnmounted(() => source?.close())
         <template v-else>
           <template v-if="!filter && recentChoices.length">
             <h3>最近使用した{{ modal === 'agent' ? 'エージェント' : 'モデル' }}</h3>
-            <button v-for="item in recentChoices" :key="item.id" class="picker-item" @click="choose(item)">{{ item.name }} <small v-if="item.connection">{{ item.connection.base }}</small></button>
+            <button v-for="item in recentChoices" :key="item.id" class="picker-item" @click="choose(item)">
+              {{ item.name }}
+              <small v-if="item.connection" class="picker-model-id">{{ item.modelId }} · {{ modelConnectionName(item.connection) }}</small>
+            </button>
             <hr>
           </template>
-          <button v-for="item in shownChoices" :key="item.id" class="picker-item" @click="choose(item)">{{ item.name }} <small v-if="item.connection">{{ item.connection.base }}</small></button>
-          <p v-if="!shownChoices.length" class="muted">利用できる項目がありません。</p>
+          <template v-if="modal === 'agent'">
+            <button v-for="item in shownAgents" :key="item.id" class="picker-item" @click="choose(item)">{{ item.name }}</button>
+            <p v-if="!shownAgents.length" class="muted">利用できる項目がありません。</p>
+          </template>
+          <template v-else>
+            <section v-for="connection in shownModelConnections" :key="connection.id" class="picker-connection">
+              <h3>{{ connection.name }}</h3>
+              <button v-for="item in connection.models" :key="item.id" class="picker-item" @click="choose(item)">
+                {{ item.name }}
+                <small class="picker-model-id">{{ item.modelId }}</small>
+              </button>
+            </section>
+            <p v-if="!shownModelConnections.length" class="muted">利用できる項目がありません。</p>
+          </template>
         </template>
       </template>
     </Modal>

@@ -12,8 +12,9 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     io::{self, Write},
     time::Duration,
@@ -127,8 +128,9 @@ pub async fn settings(State(app): State<App>) -> Result<Json<Value>> {
         .try_for_each(|()| async { Ok(()) })
         .await?;
     let connections: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id', id, 'kind', kind, 'base', base, 'models',
-            CASE WHEN models_expires_at > now() THEN models ELSE ARRAY[]::text[] END)
+        "SELECT jsonb_build_object('id', id, 'kind', kind, 'base', base,
+            'models', CASE WHEN models_expires_at > now() THEN models ELSE ARRAY[]::text[] END,
+            'model_names', CASE WHEN models_expires_at > now() THEN model_names ELSE '{}'::jsonb END)
          FROM connections ORDER BY created_at, id",
     )
     .fetch_all(&app.db)
@@ -217,9 +219,17 @@ struct ModelPage {
 #[derive(Deserialize)]
 struct ListedModel {
     id: String,
+    display_name: Option<String>,
+    name: Option<String>,
 }
 
-async fn fetch_models(app: &App, kind: &str, base: &str, key: &str) -> Result<Vec<String>> {
+#[derive(Default)]
+struct ModelCatalog {
+    ids: Vec<String>,
+    names: BTreeMap<String, String>,
+}
+
+async fn fetch_models(app: &App, kind: &str, base: &str, key: &str) -> Result<ModelCatalog> {
     let failure = || {
         Error(
             StatusCode::BAD_GATEWAY,
@@ -228,7 +238,7 @@ async fn fetch_models(app: &App, kind: &str, base: &str, key: &str) -> Result<Ve
     };
     tokio::time::timeout(Duration::from_secs(15), async {
         let endpoint = format!("{}/models", base.trim_end_matches('/'));
-        let mut models = Vec::new();
+        let mut models = ModelCatalog::default();
         let mut seen_models = HashSet::new();
         let mut seen_cursors = HashSet::new();
         let mut request = app.http.get(&endpoint);
@@ -252,7 +262,14 @@ async fn fetch_models(app: &App, kind: &str, base: &str, key: &str) -> Result<Ve
                     return Err(failure());
                 }
                 if seen_models.insert(model.id.clone()) {
-                    models.push(model.id);
+                    if let Some(name) = [model.display_name, model.name]
+                        .into_iter()
+                        .flatten()
+                        .find(|name| !name.trim().is_empty() && !name.contains('\0'))
+                    {
+                        models.names.insert(model.id.clone(), name);
+                    }
+                    models.ids.push(model.id);
                 }
             }
             if kind != "anthropic" || !page.has_more {
@@ -285,11 +302,13 @@ pub async fn refresh_models(app: &App, id: Uuid) -> Result<()> {
             .ok_or(Error(StatusCode::BAD_GATEWAY, "接続情報を復号できません"))?;
         let models = fetch_models(app, &connection.kind, &connection.base, &key).await?;
         sqlx::query(
-            "UPDATE connections SET models = $2, models_expires_at = clock_timestamp() + interval '1 hour'
+            "UPDATE connections SET models = $2, model_names = $3,
+                    models_expires_at = clock_timestamp() + interval '1 hour'
              WHERE id = $1",
         )
         .bind(id)
-        .bind(models)
+        .bind(models.ids)
+        .bind(SqlJson(models.names))
         .execute(&mut *tx)
         .await?;
     }
@@ -314,14 +333,15 @@ pub async fn create_connection(
     }
     let models = fetch_models(&app, &input.kind, &base, &input.key).await?;
     sqlx::query(
-        "INSERT INTO connections (id, kind, base, secret, models, models_expires_at)
-         VALUES ($1, $2, $3, $4, $5, clock_timestamp() + interval '1 hour')",
+        "INSERT INTO connections (id, kind, base, secret, models, model_names, models_expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp() + interval '1 hour')",
     )
     .bind(Uuid::new_v4())
     .bind(input.kind)
     .bind(base)
     .bind(seal(&app, &input.key)?)
-    .bind(models)
+    .bind(models.ids)
+    .bind(SqlJson(models.names))
     .execute(&app.db)
     .await?;
     Ok(StatusCode::CREATED)
