@@ -147,6 +147,7 @@ article { margin: .75rem 0 1.7rem; }
 .bubble:not(:disabled):hover { background: var(--line); }
 .bubble, .message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .message-markdown { min-width: 0; overflow-wrap: anywhere; }
+.message-markdown :is(p, li) { line-height: 1.6; }
 .message-markdown > :first-child { margin-top: 0; }
 .message-markdown > :last-child { margin-bottom: 0; }
 .message-markdown blockquote {
