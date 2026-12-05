@@ -91,7 +91,12 @@ h4 { font-size: .95rem; margin-top: .85rem; }
   background: var(--background); border: 1px solid var(--line); border-radius: .45rem;
 }
 .context button { text-align: left; border: 0; }
-.chat { min-width: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.chat {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
 .chat-header { display: flex; align-items: center; gap: .55rem; min-height: 3.15rem; padding: .45rem .85rem; border-bottom: 1px solid var(--line); }
 .tree-toggle { margin-left: auto; }
 .history { overflow: auto; overscroll-behavior: contain; }
