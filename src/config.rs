@@ -158,9 +158,11 @@ pub async fn settings(State(app): State<App>) -> Result<Json<Value>> {
         "SELECT jsonb_build_object('agent_id', agent->>'id', 'connection_id', connection_id, 'model', model)
          FROM turns GROUP BY agent->>'id', connection_id, model ORDER BY max(ordinal) DESC")
         .fetch_all(&app.db).await?;
-    Ok(Json(
-        json!({ "agents": agents, "connections": connections, "recent": recent }),
-    ))
+    let web_search_providers = crate::web_search::configured(&app).await?;
+    Ok(Json(json!({
+        "agents": agents, "connections": connections, "recent": recent,
+        "web_search_providers": web_search_providers
+    })))
 }
 
 pub async fn create_agent(State(app): State<App>, Json(agent): Json<Agent>) -> Result<StatusCode> {

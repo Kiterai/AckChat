@@ -855,7 +855,8 @@ onUnmounted(() => {
     <Modal v-if="modal" :key="modal" :title="{ settings: '設定', search: '検索', detail: '応答の詳細', agent: 'エージェントを選択', model: 'モデルを選択' }[modal]"
       @close="closeModal">
        <Settings v-if="modal === 'settings'" v-model:data-operation="dataOperation"
-         :email="email" :agents="settings.agents" :connections="settings.connections" :section="settingsSection"
+         :email="email" :agents="settings.agents" :connections="settings.connections"
+         :configured-search="settings.web_search_providers" :section="settingsSection"
          :reload="reloadSettings" :reload-library="reloadLibrary" @section="changeSettings" @account="email = $event" @logout="clearAccount" />
       <Search v-else-if="modal === 'search'" @select="navigateChat($event.session_id, $event.id, $event.role)" />
       <template v-else-if="modal === 'detail'">

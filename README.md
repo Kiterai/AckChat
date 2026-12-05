@@ -23,15 +23,6 @@ docker compose up -d --build
 
 OpenAI 以外の Responses API 互換サーバを使うときは、設定画面に入力する base URL を `.env` の `ALLOWED_API_BASES` にカンマ区切りで指定してください。既定値は `https://api.openai.com/v1` です。チャットフォルダの作成日に使うタイムゾーンは `TZ` で指定できます（既定値は `UTC`）。
 
-外部サービスでエージェントに Web 検索を使わせる場合は、`.env` に選んだサービスの API キーを指定してください。
-
-| Web 検索の提供元 | 環境変数 |
-| --- | --- |
-| Tavily | `TAVILY_API_KEY` |
-| Exa | `EXA_API_KEY` |
-| FireCrawl | `FIRECRAWL_API_KEY` |
-| Brave Search | `BRAVE_SEARCH_API_KEY` |
-
-設定を変更したら `docker compose up -d` で再反映し、対象のエージェント定義で「Web検索」を有効にして提供元を選びます。「モデル組み込み」には検索サービスの API キーは不要ですが、モデル接続先が組み込み Web 検索に対応している必要があります。
+外部サービスでエージェントに Web 検索を使わせる場合は、設定画面の「Web検索サービス接続設定」で API キーを登録し、エージェント定義で「Web検索」を有効にして提供元を選びます。従来 `.env` に指定していた検索用の API キーも、設定画面から登録し直してください。「モデル組み込み」には検索サービスの API キーは不要ですが、モデル接続先が組み込み Web 検索に対応している必要があります。
 
 別の端末から使う場合は TLS を終端するリバースプロキシを構成し、`COOKIE_SECURE=true` を設定してください。同じホスト上のプロキシであれば Compose の公開先は既定のループバックのままで利用できます。

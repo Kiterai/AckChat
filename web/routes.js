@@ -2,6 +2,7 @@ export const settingsSections = {
   agents: 'エージェント定義',
   'model-provider': 'モデル接続設定',
   'cli-agents': 'エージェント接続設定',
+  'web-search': 'Web検索サービス接続設定',
   data: 'データ',
   account: 'アカウント',
 }

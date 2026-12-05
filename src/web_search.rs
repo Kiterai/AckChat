@@ -1,10 +1,63 @@
+use crate::{App, Error, Result as AppResult, config};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 
 const RESULT_LIMIT: usize = 5;
 
-pub async fn search(http: &reqwest::Client, provider: &str, query: &str) -> Value {
-    match fetch(http, provider, query.trim()).await {
+#[derive(Deserialize)]
+pub struct SearchKey {
+    key: String,
+}
+
+pub async fn set_key(
+    State(app): State<App>,
+    Path(provider): Path<String>,
+    Json(input): Json<SearchKey>,
+) -> AppResult<StatusCode> {
+    let key = input.key.trim();
+    if !matches!(provider.as_str(), "tavily" | "exa" | "firecrawl" | "brave")
+        || key.is_empty()
+        || key.len() > 4096
+        || !key.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(Error::bad("Web検索サービスとAPIキーを確認してください"));
+    }
+    sqlx::query(
+        "INSERT INTO web_search_secrets (provider, secret) VALUES ($1, $2)
+         ON CONFLICT (provider) DO UPDATE SET secret = EXCLUDED.secret",
+    )
+    .bind(provider)
+    .bind(config::seal(&app, key)?)
+    .execute(&app.db)
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn configured(app: &App) -> AppResult<Vec<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT provider FROM web_search_secrets ORDER BY provider")
+            .fetch_all(&app.db)
+            .await?,
+    )
+}
+
+pub async fn load_key(app: &App, provider: &str) -> AppResult<Option<String>> {
+    let secret: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT secret FROM web_search_secrets WHERE provider = $1")
+            .bind(provider)
+            .fetch_optional(&app.db)
+            .await?;
+    Ok(secret.and_then(|secret| config::unseal(app, &secret)))
+}
+
+pub async fn search(http: &reqwest::Client, provider: &str, key: &str, query: &str) -> Value {
+    match fetch(http, provider, key, query.trim()).await {
         Ok(results) => json!({ "results": results }),
         Err(error) => json!({ "error": error }),
     }
@@ -13,41 +66,31 @@ pub async fn search(http: &reqwest::Client, provider: &str, query: &str) -> Valu
 async fn fetch(
     http: &reqwest::Client,
     provider: &str,
+    key: &str,
     query: &str,
 ) -> Result<Vec<Value>, &'static str> {
     if query.is_empty() || query.chars().count() > 400 {
         return Err("Provide a non-empty search query of at most 400 characters");
     }
-    let key_name = match provider {
-        "tavily" => "TAVILY_API_KEY",
-        "exa" => "EXA_API_KEY",
-        "firecrawl" => "FIRECRAWL_API_KEY",
-        "brave" => "BRAVE_SEARCH_API_KEY",
-        _ => return Err("Unsupported search provider"),
-    };
-    let key = std::env::var(key_name)
-        .ok()
-        .filter(|key| !key.trim().is_empty())
-        .ok_or("The server has no API key for the selected search provider")?;
     let request = match provider {
         "tavily" => http
             .post("https://api.tavily.com/search")
-            .bearer_auth(key.trim())
+            .bearer_auth(key)
             .json(&json!({ "query": query, "max_results": RESULT_LIMIT })),
         "exa" => http
             .post("https://api.exa.ai/search")
-            .header("x-api-key", key.trim())
+            .header("x-api-key", key)
             .json(&json!({
                 "query": query, "numResults": RESULT_LIMIT,
                 "contents": { "text": { "maxCharacters": 1000 } }
             })),
         "firecrawl" => http
             .post("https://api.firecrawl.dev/v2/search")
-            .bearer_auth(key.trim())
+            .bearer_auth(key)
             .json(&json!({ "query": query, "limit": RESULT_LIMIT })),
         "brave" => http
             .get("https://api.search.brave.com/res/v1/web/search")
-            .header("X-Subscription-Token", key.trim())
+            .header("X-Subscription-Token", key)
             .query(&[("q", query), ("count", "5"), ("result_filter", "web")]),
         _ => return Err("Unsupported search provider"),
     };

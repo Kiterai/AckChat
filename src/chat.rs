@@ -291,6 +291,14 @@ impl Provider {
         agent: Option<&Agent>,
     ) -> std::result::Result<String, String> {
         let anthropic = self.connection.kind == "anthropic";
+        let web_search_key = match agent {
+            Some(agent) if agent.web_search_enabled && agent.web_search_provider != "native" => {
+                crate::web_search::load_key(&self.app, &agent.web_search_provider)
+                    .await
+                    .map_err(|error| error.1.to_owned())?
+            }
+            _ => None,
+        };
         let tools = agent.map_or_else(Vec::new, |agent| {
             let mut tools = Vec::new();
             if agent.time_info {
@@ -309,7 +317,9 @@ impl Provider {
                     json!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 ));
             }
-            if agent.web_search_enabled {
+            if agent.web_search_enabled
+                && (agent.web_search_provider == "native" || web_search_key.is_some())
+            {
                 tools.push(web_search_tool(anthropic, &agent.web_search_provider));
             }
             tools
@@ -339,7 +349,7 @@ impl Provider {
             remaining_calls -= calls.len();
             let mut results = Vec::new();
             for (index, call) in calls {
-                let result = self.run_tool(agent, call).await;
+                let result = self.run_tool(agent, web_search_key.as_deref(), call).await;
                 if let Some(id) = turn
                     && let Some(detail) = information_detail(call, &result)
                     && let Some(&position) = round.summary_positions.get(&index)
@@ -373,7 +383,12 @@ impl Provider {
         Err("ツール呼び出しの上限を超えました".into())
     }
 
-    async fn run_tool(&self, agent: Option<&Agent>, call: &Value) -> Value {
+    async fn run_tool(
+        &self,
+        agent: Option<&Agent>,
+        web_search_key: Option<&str>,
+        call: &Value,
+    ) -> Value {
         let Some(agent) = agent else {
             return json!({ "error": "Tool is disabled" });
         };
@@ -396,10 +411,11 @@ impl Provider {
                 "display_name": self.connection.model_names.get(&self.model).unwrap_or(&self.model),
                 "provider": self.connection.kind
             }),
-            "web_search" if agent.web_search_enabled && agent.web_search_provider != "native" => {
+            "web_search" if let Some(key) = web_search_key => {
                 let input = tool_input(call);
                 let query = input["query"].as_str().unwrap_or_default();
-                crate::web_search::search(&self.app.http, &agent.web_search_provider, query).await
+                crate::web_search::search(&self.app.http, &agent.web_search_provider, key, query)
+                    .await
             }
             _ => json!({ "error": "Tool is disabled" }),
         }

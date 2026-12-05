@@ -4,11 +4,13 @@ import { api } from './api'
 import { conversationJson, downloadData } from './data-transfer'
 import { settingsSections } from './routes'
 
-const props = defineProps({ email: String, agents: Array, connections: Array, section: String, reload: Function, reloadLibrary: Function })
+const props = defineProps({ email: String, agents: Array, connections: Array, configuredSearch: Array, section: String, reload: Function, reloadLibrary: Function })
 const emit = defineEmits(['account', 'logout', 'section'])
 const dataOperation = defineModel('dataOperation', { type: String, required: true })
 const backends = { codex: 'Codex CLI', claude: 'Claude Code CLI', gemini: 'Gemini CLI', opencode: 'OpenCode CLI' }
-const searchProviders = { tavily: 'Tavily', exa: 'Exa', firecrawl: 'FireCrawl', brave: 'Brave Search', native: 'モデル組み込み' }
+const externalSearchProviders = { tavily: 'Tavily', exa: 'Exa', firecrawl: 'FireCrawl', brave: 'Brave Search' }
+const searchProviders = { ...externalSearchProviders, native: 'モデル組み込み' }
+const searchKeys = ref({})
 const error = ref('')
 const busy = ref(false)
 const agent = ref(null)
@@ -28,7 +30,7 @@ function openAgent(item) {
   error.value = ''
   agent.value = {
     id: null, name: '', backend: 'api', system_prompt: '', time_info: false, model_info: false,
-    web_search_enabled: false, web_search_provider: 'tavily', ...item,
+    web_search_enabled: false, web_search_provider: props.configuredSearch?.[0] ?? 'native', ...item,
   }
 }
 
@@ -76,6 +78,14 @@ function saveConnection(kind, form) {
       kind, base: form.base, key: form.key.trim(),
     })
     form.key = ''
+    await props.reload()
+  })
+}
+
+function saveSearchKey(provider) {
+  action(async () => {
+    await api(`/web-search/${provider}`, 'POST', { key: searchKeys.value[provider] })
+    delete searchKeys.value[provider]
     await props.reload()
   })
 }
@@ -183,7 +193,8 @@ async function importData(event) {
               <div class="web-search-controls">
                 <input id="agent-web-search" v-model="agent.web_search_enabled" type="checkbox" role="switch">
                 <select v-model="agent.web_search_provider" :disabled="!agent.web_search_enabled" aria-label="Web検索の提供元">
-                  <option v-for="(name, id) in searchProviders" :key="id" :value="id">{{ name }}</option>
+                   <option v-for="(name, id) in searchProviders" :key="id" :value="id"
+                     :disabled="id !== 'native' && !configuredSearch?.includes(id)">{{ name }}</option>
                 </select>
               </div>
             </div>
@@ -230,6 +241,16 @@ async function importData(event) {
         <h4>Claude Code</h4>
         <button disabled>+Claude Subscription</button>
         <button disabled>+Anthropic Console</button>
+      </template>
+      <template v-else-if="section === 'web-search'">
+        <template v-for="(name, id) in externalSearchProviders" :key="id">
+          <h4>{{ name }} <small v-if="configuredSearch?.includes(id)" class="muted">設定済み</small></h4>
+          <form class="connection-inline" @submit.prevent="saveSearchKey(id)">
+            <input v-model="searchKeys[id]" type="password" placeholder="APIキー"
+              :aria-label="`${name} APIキー`" autocomplete="off" maxlength="4096" required>
+            <button :disabled="busy || !searchKeys[id]?.trim()">設定</button>
+          </form>
+        </template>
       </template>
       <template v-else-if="section === 'data'">
         <h3>データのエクスポート</h3>
