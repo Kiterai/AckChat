@@ -26,7 +26,7 @@
 
 ## ベクトル検索
 
-- **対象仕様**：`spec/decision/search.md` と `spec/decision/ui.md` のベクトル検索。
+- **対象仕様**：`spec/decision/session-search.md` と `spec/decision/ui.md` のベクトル検索。
 - **事情**：エンジン・モデル・順位付けの詳細が未決定。
 - **完了範囲**：検索画面の選択肢を無効表示。完全一致・あいまい検索は実装済み。
 - **未完了範囲**：埋め込みの生成・更新・検索と結果表示。

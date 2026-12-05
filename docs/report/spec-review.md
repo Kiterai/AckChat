@@ -1,6 +1,6 @@
 # AckChat 確定仕様レビュー
 
-2026-12-05 時点の [用語](../../spec/decision/terms.md)、[UI](../../spec/decision/ui.md)、[検索](../../spec/decision/search.md)、[技術](../../spec/decision/tech.md)、[セットアップ](../../spec/decision/setup.md)、[文書](../../spec/decision/docs.md) の確定仕様を対象とする。[概要](../../spec/overview.md) は目的の解釈に参照した。技術選定・補完・代替は提案であり、外部サービスは公開資料で確認した。実機での接続・性能は未検証。
+2026-12-05 時点の [用語](../../spec/decision/terms.md)、[UI](../../spec/decision/ui.md)、[検索](../../spec/decision/session-search.md)、[技術](../../spec/decision/tech.md)、[セットアップ](../../spec/decision/setup.md)、[文書](../../spec/decision/docs.md) の確定仕様を対象とする。[概要](../../spec/overview.md) は目的の解釈に参照した。技術選定・補完・代替は提案であり、外部サービスは公開資料で確認した。実機での接続・性能は未検証。
 
 ## 結論
 
