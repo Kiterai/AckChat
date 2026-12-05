@@ -53,6 +53,7 @@ const mobile = matchMedia('(max-width: 700px)')
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 const swipeSampleWindow = 80
 const swipeCoastDuration = 160
+const swipeFlickSpeed = 0.6 // px/ms
 const dark = ref(localStorage.getItem('ackchat-theme') === 'dark')
 let source
 let selection = 0
@@ -616,10 +617,12 @@ function swipeEnd(event) {
   const speed = Math.max(-2, Math.min(2, velocity)) * touch.direction
   const distance = speed * swipeCoastDuration / 2
   const { progress } = swipe.value
-  if (!distance || (progress === 0 && distance < 0) || (progress === 1 && distance > 0)) return finishSwipe()
+  touch.openAfterSwipe = touch.openSide
+    ? progress > 0.5 && speed >= -swipeFlickSpeed
+    : progress >= 0.5 || speed > swipeFlickSpeed
 
-  if (reducedMotion.matches) {
-    showSwipe(progress + distance / touch.width)
+  if (reducedMotion.matches || !distance
+    || (progress === 0 && distance < 0) || (progress === 1 && distance > 0)) {
     return finishSwipe()
   }
 
@@ -639,8 +642,7 @@ function swipeEnd(event) {
 }
 
 function finishSwipe() {
-  const { side, progress } = swipe.value
-  const open = touch.openSide ? progress > 0.5 : progress >= 0.5
+  const { side, openAfterSwipe: open } = touch
   left.value = side === 'left' && open
   right.value = side === 'right' && open
   cancelSwipe()
