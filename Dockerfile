@@ -1,4 +1,12 @@
 # syntax=docker/dockerfile:1
+FROM postgres:17-alpine AS database
+ADD https://github.com/pgvector/pgvector.git#v0.8.3 /tmp/pgvector
+RUN apk add --no-cache --virtual .pgvector-build build-base \
+    && make -C /tmp/pgvector with_llvm=no OPTFLAGS="" \
+    && make -C /tmp/pgvector with_llvm=no install \
+    && rm -rf /tmp/pgvector \
+    && apk del .pgvector-build
+
 FROM node:24-bookworm-slim AS web
 WORKDIR /build
 COPY web/package*.json ./

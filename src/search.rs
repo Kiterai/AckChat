@@ -2,12 +2,15 @@ use crate::{App, Error, Result};
 use axum::{
     Json,
     extract::{Query, State},
+    http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use std::ops::Range;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
+
+const MAX_HITS: usize = 60;
 
 #[derive(Deserialize)]
 pub struct Search {
@@ -23,6 +26,16 @@ struct Candidate {
     title: String,
     prompt: String,
     answer: String,
+}
+
+#[derive(FromRow)]
+struct VectorCandidate {
+    id: Uuid,
+    session_id: Uuid,
+    title: String,
+    role: String,
+    body: String,
+    start_byte: i32,
 }
 
 #[derive(Serialize)]
@@ -43,6 +56,9 @@ pub struct Hit {
 pub async fn search(State(app): State<App>, Query(query): Query<Search>) -> Result<Json<Vec<Hit>>> {
     if query.q.chars().count() > 256 {
         return Err(Error::bad("検索語は256文字以内で入力してください"));
+    }
+    if query.mode == "vector" {
+        return vector(&app, query.q.trim()).await.map(Json);
     }
     let fuzzy = match query.mode.as_str() {
         "exact" => false,
@@ -88,9 +104,9 @@ pub async fn search(State(app): State<App>, Query(query): Query<Search>) -> Resu
                         session_id: row.session_id,
                         title: row.title.clone(),
                         role,
-                        parts: snippet(text, &ranges),
+                        parts: snippet(text, ranges[0].start, &ranges),
                     });
-                    if hits.len() == 60 {
+                    if hits.len() == MAX_HITS {
                         return Ok(Json(hits));
                     }
                 }
@@ -99,6 +115,58 @@ pub async fn search(State(app): State<App>, Query(query): Query<Search>) -> Resu
         tokio::task::yield_now().await;
     }
     Ok(Json(hits))
+}
+
+async fn vector(app: &App, query: &str) -> Result<Vec<Hit>> {
+    if query.is_empty() || query.contains('\0') {
+        return Ok(Vec::new());
+    }
+    let embeddings = app.embeddings.as_ref().ok_or(Error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "ベクトル検索が設定されていません",
+    ))?;
+    let embedding = embeddings.query(query).await.map_err(|error| {
+        eprintln!("query embedding: {error}");
+        Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ベクトル検索の準備ができていません。しばらくしてから再試行してください",
+        )
+    })?;
+    let rows: Vec<VectorCandidate> = sqlx::query_as(
+        "WITH best_chunks AS (
+             SELECT DISTINCT ON (job_id) job_id, start_byte, embedding <=> $1::text::vector AS distance
+             FROM message_embeddings
+             ORDER BY job_id, distance, start_byte
+         ), top_messages AS (
+             SELECT job_id, start_byte, distance FROM best_chunks
+             ORDER BY distance, job_id DESC LIMIT $2
+         )
+         SELECT t.id, t.session_id, s.name AS title, j.role, m.start_byte,
+                CASE j.role WHEN 'user' THEN t.prompt ELSE t.answer END AS body
+         FROM top_messages m
+         JOIN message_embedding_jobs j ON j.id = m.job_id
+         JOIN turns t ON t.id = j.turn_id
+         JOIN sessions s ON s.id = t.session_id
+         ORDER BY m.distance, m.job_id DESC",
+    )
+    .bind(embedding)
+    .bind(MAX_HITS as i64)
+    .fetch_all(&app.db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| Hit {
+            id: row.id,
+            session_id: row.session_id,
+            title: row.title,
+            role: if row.role == "user" {
+                "user"
+            } else {
+                "assistant"
+            },
+            parts: snippet(&row.body, row.start_byte as usize, &[]),
+        })
+        .collect())
 }
 
 // Each normalized character keeps the original byte range, including kana plus dakuten.
@@ -184,9 +252,8 @@ fn matches(text: &str, terms: &[String], fuzzy: bool) -> Option<Vec<Range<usize>
     Some(merged)
 }
 
-fn snippet(text: &str, ranges: &[Range<usize>]) -> Vec<Part> {
-    let first = &ranges[0];
-    let prefix = &text[..first.start];
+fn snippet(text: &str, anchor: usize, ranges: &[Range<usize>]) -> Vec<Part> {
+    let prefix = &text[..anchor];
     let line_start = prefix.rfind('\n').map_or(0, |newline| newline + 1);
     let start = prefix
         .char_indices()
@@ -253,9 +320,18 @@ mod tests {
     fn snippet_keeps_the_first_match_visible_after_line_breaks() {
         let text = "先頭\n\n\nｶﾞとガ";
         let ranges = matches(text, &["ガ".into()], true).unwrap();
-        let parts = snippet(text, &ranges);
+        let parts = snippet(text, ranges[0].start, &ranges);
         assert_eq!(parts[0].text, "…");
         assert_eq!(parts[1].text, "ｶﾞ");
         assert!(parts[1].matched);
+    }
+
+    #[test]
+    fn vector_snippet_shows_the_matching_chunk_without_highlight() {
+        let text = "古い説明\nこの段落が候補";
+        let parts = snippet(text, "古い説明\n".len(), &[]);
+        assert_eq!(parts[0].text, "…");
+        assert_eq!(parts[1].text, "この段落が候補");
+        assert!(parts.iter().all(|part| !part.matched));
     }
 }

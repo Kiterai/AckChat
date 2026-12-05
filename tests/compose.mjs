@@ -59,6 +59,20 @@ async function login() {
 }
 
 async function mockResponses(request, response) {
+  if (request.url === '/embed') {
+    assert.equal(request.method, 'POST')
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)).toString('utf8'))
+    const vectors = body.inputs.map(input => {
+      if (input.startsWith('query: ')) assert.equal(input, 'query: 会話の返答')
+      else assert.match(input, /^passage: /)
+      assert.notEqual(input, 'passage: 途中の回答')
+      const vector = Array(384).fill(0)
+      vector[input === 'query: 会話の返答' || input === `passage: ${responseText}` ? 0 : 1] = 1
+      return vector
+    })
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(vectors))
+    return
+  }
   if (request.url === '/v1/models') {
     assert.equal(request.method, 'GET')
     if (request.headers.authorization !== `Bearer ${apiKey}`) {
@@ -205,6 +219,17 @@ async function verifyChat() {
   const [hit] = await search('abc123%　が')
   assert.deepEqual(hit.parts.filter(part => part.matched).map(part => part.text), ['ｶﾞ', 'ＡＢＣ１２３％'])
   assert.equal((await search('途中の回答 別の分岐')).length, 0)
+  // History is indexed asynchronously; all four prompts and three completed answers become searchable.
+  let vectorHits = []
+  for (let attempt = 0; attempt < 60; attempt++) {
+    vectorHits = await search('会話の返答', 'vector')
+    if (vectorHits.length === 7) break
+    await delay(500)
+  }
+  assert.equal(vectorHits.length, 7)
+  assert.deepEqual(vectorHits.slice(0, 3).map(hit => hit.role), ['assistant', 'assistant', 'assistant'])
+  assert.equal(new Set(vectorHits.map(hit => `${hit.id}/${hit.role}`)).size, 7)
+  assert.ok(vectorHits.every(hit => hit.parts.every(part => !part.matched)))
   await request(`/api/agents/${settings.agents[0].id}`, {
     method: 'PATCH', status: 204, body: { name: '変更後の定義', backend: 'api', system_prompt: '' },
   })
@@ -233,6 +258,7 @@ async function verifyPersistence() {
   assert.equal((await request('/api/library'))[0].group_id, null)
   await request(`/api/sessions/${session.id}`, { method: 'DELETE', status: 204 })
   assert.deepEqual(await request('/api/search?mode=fuzzy&q=abc123%25'), [])
+  assert.deepEqual(await request(`/api/search?${new URLSearchParams({ mode: 'vector', q: '会話の返答' })}`), [])
 }
 
 const mock = createServer((request, response) => {

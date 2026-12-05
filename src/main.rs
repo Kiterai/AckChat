@@ -4,6 +4,7 @@ mod config;
 mod diagrams;
 mod library;
 mod search;
+mod vector_search;
 mod web_search;
 
 use axum::{
@@ -30,6 +31,7 @@ struct Services {
     secure_cookie: bool,
     allowed_bases: Vec<reqwest::Url>,
     password_workers: Arc<tokio::sync::Semaphore>,
+    embeddings: Option<vector_search::Embeddings>,
 }
 
 impl std::ops::Deref for App {
@@ -125,7 +127,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         secure_cookie: std::env::var("COOKIE_SECURE").as_deref() == Ok("true"),
         allowed_bases,
         password_workers: Arc::new(tokio::sync::Semaphore::new(2)),
+        embeddings: vector_search::Embeddings::from_env()?,
     }));
+    if let Some(embeddings) = app.embeddings.clone() {
+        tokio::spawn(embeddings.index_history(app.db.clone()));
+    }
     let protected = Router::new()
         .route("/account", get(auth::account).patch(auth::update))
         .route("/logout", post(auth::logout))

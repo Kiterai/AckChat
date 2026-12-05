@@ -1,6 +1,9 @@
 services:
+  embeddings:
+    profiles: [real-embeddings]
   app:
     environment:
+      EMBEDDINGS_URL: http://verify:8090/embed
       USER_EMAIL: verify@example.com
       USER_PASSWORD: ackchat-compose-verification
       ALLOWED_API_BASES: http://verify:8090/v1

@@ -1,6 +1,8 @@
 services:
   db:
-    image: postgres:17-alpine
+    build:
+      context: .
+      target: database
     environment:
       POSTGRES_USER: ackchat
       POSTGRES_PASSWORD: ackchat
@@ -13,6 +15,21 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
+  embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.9
+    command:
+      - --model-id
+      - intfloat/multilingual-e5-small
+      - --revision
+      - fd1525a9fd15316a2d503bf26ab031a61d056e98
+      - --pooling
+      - mean
+      - --max-batch-tokens
+      - "4096"
+    cpus: 2.0
+    volumes:
+      - embeddings:/data
+    restart: unless-stopped
   app:
     build: .
     depends_on:
@@ -20,6 +37,7 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://ackchat:ackchat@db/ackchat
+      EMBEDDINGS_URL: http://embeddings/embed
       USER_EMAIL: ${USER_EMAIL:-}
       USER_PASSWORD: ${USER_PASSWORD:-}
       APP_KEY_FILE: /data/connection.key
@@ -38,4 +56,5 @@ services:
     restart: unless-stopped
 volumes:
   postgres:
+  embeddings:
   app:

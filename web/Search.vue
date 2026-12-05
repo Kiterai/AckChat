@@ -17,7 +17,8 @@ watch([query, mode], ([q, value], _, cleanup) => {
   const controller = new AbortController()
   const timer = setTimeout(async () => {
     try {
-      hits.value = await api(`/search?${new URLSearchParams({ q, mode: value })}`, 'GET', undefined, controller.signal)
+      const results = await api(`/search?${new URLSearchParams({ q, mode: value })}`, 'GET', undefined, controller.signal)
+      if (!controller.signal.aborted) hits.value = results
     } catch (failure) {
       if (!controller.signal.aborted) error.value = failure.message
     } finally {
@@ -35,7 +36,7 @@ watch([query, mode], ([q, value], _, cleanup) => {
   <div class="search-modes">
     <label><input v-model="mode" type="radio" value="exact"> 完全一致</label>
     <label><input v-model="mode" type="radio" value="fuzzy"> あいまい</label>
-    <label title="ベクトル検索の方式は未決定です"><input type="radio" disabled> ベクトル</label>
+    <label><input v-model="mode" type="radio" value="vector"> ベクトル</label>
   </div>
   <textarea v-model="query" autofocus rows="1" maxlength="256" placeholder="検索..." aria-label="検索文字列"></textarea>
   <div v-if="loading" class="spinner" role="status" aria-label="検索中"></div>

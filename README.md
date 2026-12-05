@@ -1,6 +1,6 @@
 # AckChat
 
-AckChat は、複数の AI モデルとの会話を手元の PostgreSQL に保存するセルフホスト型チャットです。過去の発言から別の会話に分岐でき、元の会話も残ります。保存した履歴は完全一致・あいまい検索で探せます。
+AckChat は、複数の AI モデルとの会話を手元の PostgreSQL に保存するセルフホスト型チャットです。過去の発言から別の会話に分岐でき、元の会話も残ります。保存した履歴は完全一致・あいまい・ベクトル検索で探せます。
 
 ## サーバのセットアップ
 
@@ -18,6 +18,8 @@ docker compose up -d --build
 ```
 
 同じコンピューターで [http://localhost:8080](http://localhost:8080) を開き、設定した資格情報でログインします。初期ユーザは最初の起動時に作成されます。作成後の変更は画面の「ユーザ設定」で行います。
+
+ベクトル検索は Compose 内の `embeddings` サービスで `multilingual-e5-small` をCPU実行します。初回起動時にモデルをダウンロードしますが、履歴本文・検索語の処理はローカルで行います。既存の PostgreSQL ボリュームには、起動時に `pgvector` を有効化するマイグレーションが適用されます。既存履歴や新着メッセージはバックグラウンドで順次処理され、処理済みのメッセージから検索結果に出ます。ARM64 ホストでは `embeddings` のイメージを `ghcr.io/huggingface/text-embeddings-inference:cpu-arm64-1.9` に変更してください。
 
 OpenAI 以外の Responses API 互換サーバを使うときは、設定画面に入力する base URL を `.env` の `ALLOWED_API_BASES` にカンマ区切りで指定してください。既定値は `https://api.openai.com/v1` です。チャットフォルダの作成日に使うタイムゾーンは `TZ` で指定できます（既定値は `UTC`）。
 
