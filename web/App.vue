@@ -49,11 +49,16 @@ const rightWidth = ref(null)
 const leftDrawer = ref(null)
 const rightDrawer = ref(null)
 const swipe = ref(null)
+const mobile = matchMedia('(max-width: 700px)')
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+const swipeSampleWindow = 80
+const swipeCoastDuration = 160
 const dark = ref(localStorage.getItem('ackchat-theme') === 'dark')
 let source
 let selection = 0
 let retry
 let touch
+let swipeFrame = null
 let libraryRevision = 0
 let chatLocation
 
@@ -557,16 +562,23 @@ function clearTouchDrag() {
 }
 
 function swipeStart(event) {
-  cancelSwipe()
-  if (event.touches.length !== 1 || modal.value || event.target.closest('.touch-handle, .resize-handle')
-    || !matchMedia('(max-width: 700px)').matches) return
+  if (swipeFrame !== null && event.touches.length === 1 && mobile.matches) finishSwipe()
+  else cancelSwipe()
+  if (event.touches.length !== 1 || modal.value || !mobile.matches
+    || event.target.closest('.composer, .touch-handle, .resize-handle')) return
   const { clientX, clientY } = event.touches[0]
-  touch = { x: clientX, y: clientY, openSide: left.value ? 'left' : right.value ? 'right' : null }
+  touch = {
+    x: clientX,
+    y: clientY,
+    openSide: left.value ? 'left' : right.value ? 'right' : null,
+    samples: [{ x: clientX, time: event.timeStamp }],
+  }
 }
 
-function updateSwipe({ clientX, clientY }) {
+function updateSwipe({ clientX, clientY }, time) {
   if (!touch) return
-  if (!matchMedia('(max-width: 700px)').matches) return cancelSwipe()
+  if (!mobile.matches) return cancelSwipe()
+  touch.samples = touch.samples.filter(sample => time - sample.time <= swipeSampleWindow)
   const dx = clientX - touch.x
   if (!touch.side) {
     const dy = clientY - touch.y
@@ -574,31 +586,69 @@ function updateSwipe({ clientX, clientY }) {
     if (Math.abs(dx) <= Math.abs(dy)) return cancelSwipe()
     touch.side = touch.openSide ?? (dx > 0 ? 'left' : 'right')
     touch.width = (touch.side === 'left' ? leftDrawer : rightDrawer).value.offsetWidth
+    touch.direction = touch.side === 'left' ? 1 : -1
   }
-  const direction = touch.side === 'left' ? 1 : -1
-  const distance = dx * direction
+  const distance = dx * touch.direction
   const progress = (touch.openSide ? 1 : 0) + distance / touch.width
+  showSwipe(progress)
+}
+
+function showSwipe(progress) {
   swipe.value = { side: touch.side, progress: Math.max(0, Math.min(1, progress)) }
 }
 
 function swipeMove(event) {
-  updateSwipe(event.touches[0])
+  updateSwipe(event.touches[0], event.timeStamp)
+  touch?.samples.push({ x: event.touches[0].clientX, time: event.timeStamp })
   if (swipe.value && event.cancelable) event.preventDefault()
 }
 
 function swipeEnd(event) {
-  updateSwipe(event.changedTouches[0])
-  if (swipe.value) {
-    if (event.cancelable) event.preventDefault()
-    const { side, progress } = swipe.value
-    const open = touch.openSide ? progress > 0.7 : progress >= 0.3
-    left.value = side === 'left' && open
-    right.value = side === 'right' && open
+  const point = event.changedTouches[0]
+  updateSwipe(point, event.timeStamp)
+  if (!swipe.value) return cancelSwipe()
+  if (event.cancelable) event.preventDefault()
+
+  const sample = touch.samples[0]
+  const elapsed = sample ? event.timeStamp - sample.time : 0
+  const velocity = elapsed > 0 ? (point.clientX - sample.x) / elapsed : 0
+  // Decelerate to rest over the coast duration, limiting the initial speed to 2 px/ms.
+  const speed = Math.max(-2, Math.min(2, velocity)) * touch.direction
+  const distance = speed * swipeCoastDuration / 2
+  const { progress } = swipe.value
+  if (!distance || (progress === 0 && distance < 0) || (progress === 1 && distance > 0)) return finishSwipe()
+
+  if (reducedMotion.matches) {
+    showSwipe(progress + distance / touch.width)
+    return finishSwipe()
   }
+
+  const start = performance.now()
+  function coast(now) {
+    if (!mobile.matches || !email.value || modal.value) return cancelSwipe()
+    const fraction = Math.max(0, Math.min(1, (now - start) / swipeCoastDuration))
+    const travelled = distance * fraction * (2 - fraction)
+    showSwipe(progress + travelled / touch.width)
+    if (fraction === 1 || (distance < 0 ? swipe.value.progress === 0 : swipe.value.progress === 1)) {
+      finishSwipe()
+    } else {
+      swipeFrame = requestAnimationFrame(coast)
+    }
+  }
+  swipeFrame = requestAnimationFrame(coast)
+}
+
+function finishSwipe() {
+  const { side, progress } = swipe.value
+  const open = touch.openSide ? progress > 0.5 : progress >= 0.5
+  left.value = side === 'left' && open
+  right.value = side === 'right' && open
   cancelSwipe()
 }
 
 function cancelSwipe() {
+  if (swipeFrame !== null) cancelAnimationFrame(swipeFrame)
+  swipeFrame = null
   touch = null
   swipe.value = null
 }
@@ -624,6 +674,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   window.removeEventListener('popstate', syncRoute)
+  cancelSwipe()
   source?.close()
 })
 </script>

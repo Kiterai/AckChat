@@ -183,7 +183,7 @@ dialog::backdrop { background: rgb(0 0 0 / .38); }
 }
 @media (max-width: 700px) {
   .workspace, .workspace.has-tree { grid-template-columns: minmax(0, 1fr); }
-  .workspace, .history, .library-list, .tree-list, .composer textarea { touch-action: pan-y pinch-zoom; }
+  .workspace, .history, .library-list, .tree-list { touch-action: pan-y pinch-zoom; }
   .mobile-menu { display: inline-grid; }
   .touch-handle { display: inline-block; touch-action: none; user-select: none; padding: .35rem; border: 0; background: transparent; }
   .library, .tree-sidebar {
