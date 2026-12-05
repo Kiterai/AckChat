@@ -437,7 +437,7 @@ pub async fn refresh_models(app: &App, id: Uuid) -> Result<()> {
     let mut tx = app.db.begin().await?;
     // Expired rows are locked so concurrent requests share the same successful refresh.
     let expired: Option<Connection> = sqlx::query_as(
-        "SELECT kind, base, secret, models, model_efforts FROM connections
+        "SELECT kind, base, secret, models, model_names, model_efforts FROM connections
          WHERE id = $1 AND (models_expires_at IS NULL OR models_expires_at <= now())
          FOR NO KEY UPDATE",
     )
