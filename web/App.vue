@@ -54,6 +54,7 @@ const mobile = matchMedia('(max-width: 700px)')
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 const swipeSampleWindow = 80
 const swipeCoastDuration = 160
+const swipeFlickDuration = 100
 const swipeFlickSpeed = 0.6 // px/ms
 const dark = ref(localStorage.getItem('ackchat-theme') === 'dark')
 let source
@@ -614,14 +615,17 @@ function swipeEnd(event) {
   const sample = touch.samples[0]
   const elapsed = sample ? event.timeStamp - sample.time : 0
   const velocity = elapsed > 0 ? (point.clientX - sample.x) / elapsed : 0
-  // Decelerate to rest over the coast duration, limiting the initial speed to 2 px/ms.
   const speed = Math.max(-2, Math.min(2, velocity)) * touch.direction
-  const distance = speed * swipeCoastDuration / 2
   const { progress } = swipe.value
-  touch.openAfterSwipe = touch.openSide
-    ? progress > 0.5 && speed >= -swipeFlickSpeed
-    : progress >= 0.5 || speed > swipeFlickSpeed
+  const wasOpen = Boolean(touch.openSide)
+  const crossesMidpoint = wasOpen ? progress <= 0.5 : progress >= 0.5
+  const decidedBySpeed = !crossesMidpoint && (wasOpen ? -speed : speed) > swipeFlickSpeed
+  touch.openAfterSwipe = crossesMidpoint || decidedBySpeed ? !wasOpen : wasOpen
 
+  const duration = decidedBySpeed ? swipeFlickDuration : swipeCoastDuration
+  const target = touch.openAfterSwipe ? 1 : 0
+  // Otherwise keep the decelerating coast before settling at the selected endpoint.
+  const distance = decidedBySpeed ? target - progress : speed * duration / (2 * touch.width)
   if (reducedMotion.matches || !distance
     || (progress === 0 && distance < 0) || (progress === 1 && distance > 0)) {
     return finishSwipe()
@@ -630,9 +634,9 @@ function swipeEnd(event) {
   const start = performance.now()
   function coast(now) {
     if (!mobile.matches || !email.value || modal.value) return cancelSwipe()
-    const fraction = Math.max(0, Math.min(1, (now - start) / swipeCoastDuration))
-    const travelled = distance * fraction * (2 - fraction)
-    showSwipe(progress + travelled / touch.width)
+    const fraction = Math.max(0, Math.min(1, (now - start) / duration))
+    const travelled = decidedBySpeed ? fraction : fraction * (2 - fraction)
+    showSwipe(progress + distance * travelled)
     if (fraction === 1 || (distance < 0 ? swipe.value.progress === 0 : swipe.value.progress === 1)) {
       finishSwipe()
     } else {
