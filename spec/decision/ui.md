@@ -63,6 +63,9 @@
 
 - 各エージェントメッセージ(左寄せ)
     - メッセージ内容
+        - Markdownを解釈して表示
+        - Graphviz, Mermaid, PlantUMLを解釈して表示
+            - Markdownにおける複数行コードで ```graphviz ``` および ```mermaid ``` および ```plantuml ``` の形式で囲まれた個所がある場合
     - 下端(一行, 薄色字)
         - エージェント定義名
         - モデル
