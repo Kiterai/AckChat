@@ -1,23 +1,11 @@
 <script>
-import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
+import markdown from './message-markdown.js'
 
-const markdown = new MarkdownIt({ html: false, linkify: true })
-const renderFence = markdown.renderer.rules.fence
-const languages = new Set(['graphviz', 'mermaid', 'plantuml'])
 let graphviz
 let mermaid
 let nextId = 0
 let plantumlQueue = Promise.resolve()
-
-markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
-  const token = tokens[index]
-  const language = token.info.trim().split(/\s+/, 1)[0]
-  const code = renderFence(tokens, index, options, env, renderer)
-  if (!env.diagrams || !languages.has(language) || token.content.length > 16000) return code
-  const position = env.diagrams.push({ language, source: token.content }) - 1
-  return `<div data-diagram="${position}">${code}</div>`
-}
 
 async function renderDiagram({ language, source }, signal) {
   if (language === 'plantuml') {
@@ -65,7 +53,7 @@ const props = defineProps({ text: String, running: Boolean })
 const root = ref(null)
 const rendered = computed(() => {
   const diagrams = props.running ? null : []
-  return { html: DOMPurify.sanitize(markdown.render(props.text, { diagrams })), diagrams }
+  return { html: DOMPurify.sanitize(markdown.render(props.text ?? '', { diagrams })), diagrams }
 })
 
 watchEffect(cleanup => {

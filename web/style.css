@@ -149,8 +149,43 @@ article { margin: .75rem 0 1.7rem; }
 .message-markdown { min-width: 0; overflow-wrap: anywhere; }
 .message-markdown > :first-child { margin-top: 0; }
 .message-markdown > :last-child { margin-bottom: 0; }
-.message-markdown pre { white-space: pre-wrap; }
-.message-markdown img { display: block; max-width: 100%; height: auto; }
+.message-markdown blockquote {
+  margin-inline: 0;
+  padding-inline-start: .8rem;
+  border-inline-start: .2rem solid var(--line);
+  color: var(--muted);
+}
+.message-markdown code, .message-markdown pre {
+  border: 1px solid var(--line);
+  border-radius: .35rem;
+  background: var(--panel);
+  font-family: ui-monospace, monospace;
+  color: var(--text);
+}
+.message-markdown code { padding: .08em .25em; }
+.message-markdown pre { white-space: pre-wrap; padding: .65rem; }
+.message-markdown pre code { border: 0; padding: 0; background: none; }
+.message-markdown .code-language { display: block; }
+.message-markdown .code-language + pre { margin-top: .2rem; }
+.message-markdown .hljs-comment, .message-markdown .hljs-quote { color: var(--muted); }
+.message-markdown :is(.hljs-keyword, .hljs-type, .hljs-title, .hljs-built_in, .hljs-tag) { color: var(--accent); }
+.message-markdown :is(.hljs-string, .hljs-number, .hljs-literal, .hljs-attr) { color: var(--code-literal, #176644); }
+:root[data-theme="dark"] .message-markdown { --code-literal: #a6d9a7; }
+.message-markdown .markdown-table { overflow-x: auto; margin-block: .65rem; }
+.message-markdown table { border-collapse: collapse; }
+.message-markdown th, .message-markdown td { border: 1px solid var(--line); padding: .35rem .6rem; }
+.message-markdown th { background: var(--surface); font-weight: bold; }
+.message-markdown tbody tr:nth-child(even) { background: var(--panel); }
+.message-markdown dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: .4rem .8rem;
+}
+.message-markdown dt { text-align: center; }
+.message-markdown dd { margin: 0; text-align: left; }
+.message-markdown .math-block { overflow-x: auto; margin-block: .65rem; }
+.message-markdown img { max-width: 100%; height: auto; }
+.message-markdown [data-diagram] > img { display: block; }
 .versions, .metadata { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; color: var(--muted); font-size: .85rem; }
 .tool-call { margin: .4rem 0; font-size: .85rem; overflow-wrap: anywhere; }
 .versions button, .metadata button { background: transparent; border: 0; padding: .18rem .35rem; }
