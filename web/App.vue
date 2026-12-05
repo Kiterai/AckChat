@@ -73,9 +73,12 @@ const modelConnections = computed(() => settings.value.connections.map(connectio
 })))
 const models = computed(() => modelConnections.value.flatMap(connection => connection.models))
 const model = computed(() => models.value.find(item => item.id === modelId.value) ?? models.value[0])
-const efforts = computed(() => model.value?.connection.kind === 'responses'
-  && ['gpt-5', 'gpt-5-mini', 'gpt-5-nano'].includes(model.value.modelId)
-  ? ['default', 'minimal', 'low', 'medium', 'high'] : ['default'])
+const efforts = computed(() => {
+  const current = model.value
+  const catalog = current?.connection.model_efforts ?? {}
+  const options = current && Object.hasOwn(catalog, current.modelId) ? catalog[current.modelId].options : []
+  return ['default', ...options.filter(option => option !== 'none')]
+})
 const choices = computed(() => modal.value === 'agent' ? apiAgents.value : models.value)
 const recentChoices = computed(() => {
   const ids = settings.value.recent

@@ -130,7 +130,8 @@ pub async fn settings(State(app): State<App>) -> Result<Json<Value>> {
     let connections: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id', id, 'kind', kind, 'base', base,
             'models', CASE WHEN models_expires_at > now() THEN models ELSE ARRAY[]::text[] END,
-            'model_names', CASE WHEN models_expires_at > now() THEN model_names ELSE '{}'::jsonb END)
+            'model_names', CASE WHEN models_expires_at > now() THEN model_names ELSE '{}'::jsonb END,
+            'model_efforts', CASE WHEN models_expires_at > now() THEN model_efforts ELSE '{}'::jsonb END)
          FROM connections ORDER BY created_at, id",
     )
     .fetch_all(&app.db)
@@ -199,6 +200,7 @@ pub struct Connection {
     pub base: String,
     pub secret: Vec<u8>,
     pub models: Vec<String>,
+    pub model_efforts: SqlJson<BTreeMap<String, ModelEffort>>,
 }
 
 impl Connection {
@@ -219,14 +221,131 @@ struct ModelPage {
 #[derive(Deserialize)]
 struct ListedModel {
     id: String,
-    display_name: Option<String>,
-    name: Option<String>,
+    #[serde(default)]
+    display_name: Value,
+    #[serde(default)]
+    capabilities: Value,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct ModelEffort {
+    pub options: Vec<String>,
+    pub adaptive_thinking: bool,
+}
+
+impl ModelEffort {
+    pub fn resolve<'a>(&self, effort: &'a str) -> Result<Option<&'a str>> {
+        if effort == "default" {
+            return Ok(self
+                .options
+                .iter()
+                .any(|option| option == "none")
+                .then_some("none"));
+        }
+        if effort != "none" && self.options.iter().any(|option| option == effort) {
+            return Ok(Some(effort));
+        }
+        Err(Error::bad(
+            "このモデルでは指定したエフォートを利用できません",
+        ))
+    }
 }
 
 #[derive(Default)]
 struct ModelCatalog {
     ids: Vec<String>,
     names: BTreeMap<String, String>,
+    efforts: BTreeMap<String, ModelEffort>,
+}
+
+// OpenAI's Models API does not list effort levels. Use the documented model families,
+// including their dated snapshots, and leave unknown models at the provider default.
+fn openai_efforts(model: &str) -> &'static [&'static str] {
+    let family = model
+        .split_at_checked(model.len().saturating_sub(11))
+        .filter(|(_, suffix)| {
+            suffix.len() == 11
+                && suffix.bytes().enumerate().all(|(index, byte)| {
+                    if matches!(index, 0 | 5 | 8) {
+                        byte == b'-'
+                    } else {
+                        byte.is_ascii_digit()
+                    }
+                })
+        })
+        .map_or(model, |(family, _)| family);
+    match family {
+        "gpt-5" => &["minimal", "low", "medium", "high"],
+        "gpt-5-mini" | "gpt-5-nano" | "o1" | "o1-pro" | "o3" | "o3-mini" | "o3-pro" | "o4-mini"
+        | "gpt-5-codex" | "gpt-5.1-codex" => &["low", "medium", "high"],
+        "gpt-5-pro" => &["high"],
+        "gpt-5.1-codex-mini" => &["medium", "high"],
+        "gpt-5.1" => &["none", "low", "medium", "high"],
+        "gpt-5.1-codex-max" | "gpt-5.2-codex" | "gpt-5.3-codex" => {
+            &["low", "medium", "high", "xhigh"]
+        }
+        "gpt-5.2-pro" | "gpt-5.4-pro" | "gpt-5.5-pro" => &["medium", "high", "xhigh"],
+        "gpt-5.2" | "gpt-5.4" | "gpt-5.4-mini" | "gpt-5.4-nano" | "gpt-5.5" => {
+            &["none", "low", "medium", "high", "xhigh"]
+        }
+        "gpt-5.6" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna" | "gpt-6-sol"
+        | "gpt-6-terra" | "gpt-6-luna" | "gpt-6.1-terra" => {
+            &["none", "low", "medium", "high", "xhigh", "max"]
+        }
+        "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol" => {
+            &["low", "medium", "high", "xhigh", "max"]
+        }
+        _ => &[],
+    }
+}
+
+impl ModelCatalog {
+    fn insert(&mut self, kind: &str, base: &str, model: ListedModel) {
+        let name = match kind {
+            "anthropic" | "openai_oauth" => model
+                .display_name
+                .as_str()
+                .filter(|name| !name.trim().is_empty() && !name.contains('\0'))
+                .map(str::to_owned)
+                .unwrap_or_else(|| model.id.clone()),
+            _ => model.id.clone(),
+        };
+        let effort = match kind {
+            "anthropic" => {
+                let capability = &model.capabilities["effort"];
+                let options = ["low", "medium", "high", "xhigh", "max"]
+                    .into_iter()
+                    .filter(|level| {
+                        capability["supported"] == true && capability[*level]["supported"] == true
+                    })
+                    .map(str::to_owned)
+                    .collect();
+                ModelEffort {
+                    options,
+                    adaptive_thinking: model.capabilities["thinking"]["types"]["adaptive"]["supported"]
+                        == true,
+                }
+            }
+            "openai_oauth" | "responses"
+                if kind == "openai_oauth"
+                    || base.trim_end_matches('/') == "https://api.openai.com/v1" =>
+            {
+                ModelEffort {
+                    options: openai_efforts(&model.id)
+                        .iter()
+                        .map(|level| (*level).to_owned())
+                        .collect(),
+                    ..ModelEffort::default()
+                }
+            }
+            _ => ModelEffort::default(),
+        };
+        self.names.insert(model.id.clone(), name);
+        if !effort.options.is_empty() {
+            self.efforts.insert(model.id.clone(), effort);
+        }
+        self.ids.push(model.id);
+    }
 }
 
 async fn fetch_models(app: &App, kind: &str, base: &str, key: &str) -> Result<ModelCatalog> {
@@ -262,14 +381,7 @@ async fn fetch_models(app: &App, kind: &str, base: &str, key: &str) -> Result<Mo
                     return Err(failure());
                 }
                 if seen_models.insert(model.id.clone()) {
-                    if let Some(name) = [model.display_name, model.name]
-                        .into_iter()
-                        .flatten()
-                        .find(|name| !name.trim().is_empty() && !name.contains('\0'))
-                    {
-                        models.names.insert(model.id.clone(), name);
-                    }
-                    models.ids.push(model.id);
+                    models.insert(kind, base, model);
                 }
             }
             if kind != "anthropic" || !page.has_more {
@@ -290,7 +402,7 @@ pub async fn refresh_models(app: &App, id: Uuid) -> Result<()> {
     let mut tx = app.db.begin().await?;
     // Expired rows are locked so concurrent requests share the same successful refresh.
     let expired: Option<Connection> = sqlx::query_as(
-        "SELECT kind, base, secret, models FROM connections
+        "SELECT kind, base, secret, models, model_efforts FROM connections
          WHERE id = $1 AND (models_expires_at IS NULL OR models_expires_at <= now())
          FOR NO KEY UPDATE",
     )
@@ -302,13 +414,14 @@ pub async fn refresh_models(app: &App, id: Uuid) -> Result<()> {
             .ok_or(Error(StatusCode::BAD_GATEWAY, "接続情報を復号できません"))?;
         let models = fetch_models(app, &connection.kind, &connection.base, &key).await?;
         sqlx::query(
-            "UPDATE connections SET models = $2, model_names = $3,
+            "UPDATE connections SET models = $2, model_names = $3, model_efforts = $4,
                     models_expires_at = clock_timestamp() + interval '1 hour'
              WHERE id = $1",
         )
         .bind(id)
         .bind(models.ids)
         .bind(SqlJson(models.names))
+        .bind(SqlJson(models.efforts))
         .execute(&mut *tx)
         .await?;
     }
@@ -333,8 +446,8 @@ pub async fn create_connection(
     }
     let models = fetch_models(&app, &input.kind, &base, &input.key).await?;
     sqlx::query(
-        "INSERT INTO connections (id, kind, base, secret, models, model_names, models_expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp() + interval '1 hour')",
+        "INSERT INTO connections (id, kind, base, secret, models, model_names, model_efforts, models_expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp() + interval '1 hour')",
     )
     .bind(Uuid::new_v4())
     .bind(input.kind)
@@ -342,6 +455,7 @@ pub async fn create_connection(
     .bind(seal(&app, &input.key)?)
     .bind(models.ids)
     .bind(SqlJson(models.names))
+    .bind(SqlJson(models.efforts))
     .execute(&app.db)
     .await?;
     Ok(StatusCode::CREATED)
@@ -353,4 +467,69 @@ pub async fn remove_connection(State(app): State<App>, Path(id): Path<Uuid>) -> 
         .execute(&app.db)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openai_uses_model_ids_and_limits_effort_to_the_official_endpoint() {
+        let listed_model = || {
+            serde_json::from_value(json!({
+                "id": "gpt-5.5-2026-04-23",
+                "display_name": "Other name",
+            }))
+            .unwrap()
+        };
+        let id = "gpt-5.5-2026-04-23";
+        let mut catalog = ModelCatalog::default();
+        catalog.insert("responses", "https://api.openai.com/v1/", listed_model());
+        assert_eq!(catalog.names[id], id);
+        let effort = &catalog.efforts[id];
+        assert!(matches!(effort.resolve("default"), Ok(Some("none"))));
+        assert!(matches!(effort.resolve("xhigh"), Ok(Some("xhigh"))));
+        assert!(effort.resolve("max").is_err());
+        assert!(effort.resolve("none").is_err());
+
+        let mut compatible = ModelCatalog::default();
+        compatible.insert("responses", "https://compatible.example/v1", listed_model());
+        assert_eq!(compatible.names[id], id);
+        assert!(compatible.efforts.is_empty());
+
+        let mut oauth = ModelCatalog::default();
+        oauth.insert("openai_oauth", "", listed_model());
+        assert_eq!(oauth.names[id], "Other name");
+        assert_eq!(oauth.efforts[id].options, effort.options);
+    }
+
+    #[test]
+    fn anthropic_uses_only_supported_effort_levels() {
+        let page: ModelPage = serde_json::from_value(json!({
+            "data": [
+                {
+                    "id": "available",
+                    "display_name": "Claude",
+                    "capabilities": {
+                        "effort": { "supported": true, "low": {"supported": true}, "max": {"supported": false} },
+                        "thinking": { "types": {"adaptive": {"supported": true}} },
+                    },
+                },
+                { "id": "legacy" },
+            ]
+        }))
+        .unwrap();
+        let mut catalog = ModelCatalog::default();
+        for model in page.data {
+            catalog.insert("anthropic", "https://api.anthropic.com/v1", model);
+        }
+        assert_eq!(catalog.names["available"], "Claude");
+        assert_eq!(catalog.names["legacy"], "legacy");
+        assert!(!catalog.efforts.contains_key("legacy"));
+        let effort = &catalog.efforts["available"];
+        assert!(effort.adaptive_thinking);
+        assert_eq!(effort.options, ["low"]);
+        assert!(matches!(effort.resolve("default"), Ok(None)));
+        assert!(effort.resolve("max").is_err());
+    }
 }

@@ -82,7 +82,7 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
             .await?
             .ok_or_else(Error::missing)?;
     let connection: Connection = sqlx::query_as(
-        "SELECT kind, base, secret,
+        "SELECT kind, base, secret, model_efforts,
                 CASE WHEN models_expires_at > now() THEN models ELSE ARRAY[]::text[] END AS models
              FROM connections WHERE id = $1",
     )
@@ -98,15 +98,12 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
             "このエージェントとモデルの組み合わせは利用できません",
         ));
     }
-    if input.effort != "default"
-        && !(connection.kind == "responses"
-            && matches!(input.model.as_str(), "gpt-5" | "gpt-5-mini" | "gpt-5-nano")
-            && matches!(input.effort.as_str(), "minimal" | "low" | "medium" | "high"))
-    {
-        return Err(Error::bad(
-            "このモデルでは指定したエフォートを利用できません",
-        ));
-    }
+    let effort = connection
+        .model_efforts
+        .get(&input.model)
+        .unwrap_or(&config::ModelEffort::default())
+        .resolve(&input.effort)?
+        .map(str::to_owned);
     let key = config::unseal(&app, &connection.secret).ok_or(Error(
         StatusCode::INTERNAL_SERVER_ERROR,
         "接続情報を復号できません",
@@ -214,7 +211,7 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
             .generate(
                 messages,
                 &agent.system_prompt,
-                &input.effort,
+                effort.as_deref(),
                 Some(input.id),
             )
             .await;
@@ -269,7 +266,7 @@ impl Provider {
         &self,
         messages: Vec<Value>,
         instructions: &str,
-        effort: &str,
+        effort: Option<&str>,
         turn: Option<Uuid>,
     ) -> std::result::Result<String, String> {
         let base = self.connection.base.trim_end_matches('/');
@@ -280,6 +277,17 @@ impl Provider {
             });
             if !instructions.is_empty() {
                 body["system"] = json!(instructions);
+            }
+            if let Some(effort) = effort {
+                body["output_config"] = json!({ "effort": effort });
+                if self
+                    .connection
+                    .model_efforts
+                    .get(&self.model)
+                    .is_some_and(|model| model.adaptive_thinking)
+                {
+                    body["thinking"] = json!({ "type": "adaptive" });
+                }
             }
             self.app
                 .http
@@ -296,7 +304,7 @@ impl Provider {
             if turn.is_none() {
                 body["max_output_tokens"] = json!(256);
             }
-            if effort != "default" {
+            if let Some(effort) = effort {
                 body["reasoning"] = json!({ "effort": effort });
             }
             self.app
@@ -420,7 +428,7 @@ impl Provider {
             .generate(
                 vec![json!({ "role": "user", "content": prompt })],
                 "次の会話の短いタイトルを、本文と同じ言語で1行だけ返してください。",
-                "default",
+                None,
                 None,
             )
             .await
