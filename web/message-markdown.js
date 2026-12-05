@@ -1,4 +1,3 @@
-import { tex } from '@mdit/plugin-tex'
 import hljs from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
 import css from 'highlight.js/lib/languages/css'
@@ -9,8 +8,8 @@ import rust from 'highlight.js/lib/languages/rust'
 import sql from 'highlight.js/lib/languages/sql'
 import typescript from 'highlight.js/lib/languages/typescript'
 import xml from 'highlight.js/lib/languages/xml'
-import katex from 'katex'
 import MarkdownIt from 'markdown-it'
+import messageMath from './message-math.js'
 
 for (const [name, grammar] of Object.entries({ bash, css, javascript, json, python, rust, sql, typescript, xml })) {
   hljs.registerLanguage(name, grammar)
@@ -24,34 +23,38 @@ const markdown = new MarkdownIt({
     if (!language || !hljs.getLanguage(language) || code.length > 16000) return ''
     return hljs.highlight(code, { language, ignoreIllegals: true }).value
   },
-}).use(tex, {
-  render: (source, displayMode) => {
-    const math = katex.renderToString(source, {
-      displayMode,
-      output: 'mathml',
-      throwOnError: false,
-      trust: false,
-      maxExpand: 1000,
-      maxSize: 20,
-    })
-    return displayMode ? `<div class="math-block">${math}</div>\n` : math
-  },
-})
+}).use(messageMath)
 
-function splitDefinition(line, env) {
-  if (!/[ \t]:[ \t]/.test(line)) return null
-  const inline = new markdown.inline.State(line, markdown, env, [])
+function splitDefinitions(content, env) {
+  if (!/[ \t]:[ \t]/.test(content)) return null
+  const inline = new markdown.inline.State(content, markdown, env, [])
+  const definitions = []
+  let lineStart = 0
+  let lineEnd = content.indexOf('\n')
+  if (lineEnd === -1) lineEnd = content.length
+  let separator = -1
   while (inline.pos < inline.posMax) {
-    const pos = inline.pos
-    if (line[pos] === ':' && /[ \t]:[ \t]/.test(line.slice(pos - 1, pos + 2))) {
-      const term = line.slice(0, pos).trim()
-      const description = line.slice(pos + 1).trim()
-      return term && description ? [term, description] : null
+    if (inline.pos < lineEnd) {
+      const pos = inline.pos
+      if (separator === -1 && content[pos] === ':' && /[ \t]:[ \t]/.test(content.slice(pos - 1, pos + 2))) {
+        separator = pos
+      }
+      // Scan the whole paragraph so constructs spanning lines stay intact.
+      markdown.inline.skipToken(inline)
+      if (inline.pos > lineEnd) return null
+      if (inline.pos < lineEnd) continue
     }
-    // Skip inline constructs such as code spans and links when looking for the separator.
-    markdown.inline.skipToken(inline)
+    if (separator === -1) return null
+    const term = content.slice(lineStart, separator).trim()
+    const description = content.slice(separator + 1, lineEnd).trim()
+    if (!term || !description) return null
+    definitions.push([term, description])
+    separator = -1
+    lineStart = inline.pos = lineEnd + 1
+    lineEnd = content.indexOf('\n', lineStart)
+    if (lineEnd === -1) lineEnd = content.length
   }
-  return null
+  return definitions
 }
 
 markdown.core.ruler.before('inline', 'definition_list', state => {
@@ -62,8 +65,8 @@ markdown.core.ruler.before('inline', 'definition_list', state => {
       tokens.push(token)
       continue
     }
-    const definitions = state.tokens[index + 1].content.split('\n').map(line => splitDefinition(line, state.env))
-    if (!definitions.every(Boolean)) {
+    const definitions = splitDefinitions(state.tokens[index + 1].content, state.env)
+    if (!definitions?.length) {
       tokens.push(token)
       continue
     }

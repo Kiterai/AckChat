@@ -182,7 +182,7 @@ article { margin: .75rem 0 1.7rem; }
 }
 .message-markdown dt { text-align: center; }
 .message-markdown dd { margin: 0; text-align: left; }
-.message-markdown .math-block { overflow-x: auto; margin-block: .65rem; }
+.message-markdown .math-block { display: block; overflow-x: auto; margin-block: .65rem; }
 .message-markdown img {
   width: auto;
   height: auto;
