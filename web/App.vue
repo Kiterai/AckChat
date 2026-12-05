@@ -636,8 +636,19 @@ function swipeEnd(event) {
   function coast(now) {
     if (!mobile.matches || !email.value || modal.value) return cancelSwipe()
     const fraction = Math.max(0, Math.min(1, (now - start) / duration))
-    const travelled = decidedBySpeed ? fraction : fraction * (2 - fraction)
-    showSwipe(progress + distance * travelled)
+    if (decidedBySpeed) {
+      if (fraction === 1) {
+        showSwipe(target)
+        // Render the endpoint with transitions disabled before restoring the resting state.
+        swipeFrame = requestAnimationFrame(finishSwipe)
+      } else {
+        showSwipe(progress + distance * fraction)
+        swipeFrame = requestAnimationFrame(coast)
+      }
+      return
+    }
+
+    showSwipe(progress + distance * fraction * (2 - fraction))
     if (fraction === 1 || (distance < 0 ? swipe.value.progress === 0 : swipe.value.progress === 1)) {
       finishSwipe()
     } else {
