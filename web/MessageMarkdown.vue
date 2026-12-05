@@ -41,6 +41,16 @@ async function renderDiagram({ language, source }, signal) {
     const engine = await mermaid
     if (signal.aborted) throw new Error()
     svg = (await engine.render(`ackchat-diagram-${++nextId}`, source)).svg
+    // Mermaid's responsive SVG uses percentage sizing; give the image intrinsic dimensions.
+    const element = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement
+    if (element instanceof SVGSVGElement) {
+      const { width, height } = element.viewBox.baseVal
+      for (const [axis, size] of Object.entries({ width, height })) {
+        const length = element.getAttribute(axis)
+        if (size > 0 && (!length || length.endsWith('%'))) element.setAttribute(axis, size)
+      }
+      svg = element.outerHTML
+    }
   }
   return new Blob([svg], { type: 'image/svg+xml' })
 }
