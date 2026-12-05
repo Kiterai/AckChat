@@ -609,7 +609,7 @@ onUnmounted(() => source?.close())
             <h3>最近使用した{{ modal === 'agent' ? 'エージェント' : 'モデル' }}</h3>
             <button v-for="item in recentChoices" :key="item.id" class="picker-item" @click="choose(item)">
               {{ item.name }}
-              <small v-if="item.connection" class="picker-model-id">{{ item.modelId }} · {{ modelConnectionName(item.connection) }}</small>
+              <small v-if="item.connection" class="picker-model-id"><template v-if="item.modelId !== item.name">{{ item.modelId }} · </template>{{ modelConnectionName(item.connection) }}</small>
             </button>
             <hr>
           </template>
@@ -622,7 +622,7 @@ onUnmounted(() => source?.close())
               <h3>{{ connection.name }}</h3>
               <button v-for="item in connection.models" :key="item.id" class="picker-item" @click="choose(item)">
                 {{ item.name }}
-                <small class="picker-model-id">{{ item.modelId }}</small>
+                 <small v-if="item.modelId !== item.name" class="picker-model-id">{{ item.modelId }}</small>
               </button>
             </section>
             <p v-if="!shownModelConnections.length" class="muted">利用できる項目がありません。</p>
