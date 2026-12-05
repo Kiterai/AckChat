@@ -20,6 +20,7 @@ const turns = ref([])
 const leaf = ref(null)
 const branch = ref(null)
 const expanded = ref(null)
+const collapsedGroups = ref(new Set())
 const draft = ref('')
 const composer = ref(null)
 const historyElement = ref(null)
@@ -38,7 +39,8 @@ const dragging = ref(null)
 const touchTarget = ref(null)
 const left = ref(false)
 const right = ref(false)
-const rightWidth = ref(300)
+const leftWidth = ref(null)
+const rightWidth = ref(null)
 const leftDrawer = ref(null)
 const rightDrawer = ref(null)
 const swipe = ref(null)
@@ -186,6 +188,7 @@ function clearAccount() {
   modal.value = ''
   settings.value = { agents: [], connections: [], recent: [] }
   items.value = []
+  collapsedGroups.value.clear()
 }
 
 function resetChat() {
@@ -208,6 +211,11 @@ function resetChat() {
 }
 
 function selectDraftGroup(item) {
+  if (!session.value && draftGroupId.value === item.id) {
+    if (!collapsedGroups.value.delete(item.id)) collapsedGroups.value.add(item.id)
+    return
+  }
+  if (session.value) resetChat()
   draftGroupId.value = item.id
   left.value = false
 }
@@ -232,6 +240,7 @@ async function openSession(id, target, role) {
       retry = null
     }
     session.value = id
+    draftGroupId.value = null
     turns.value = data.turns
     branch.value = null
     expanded.value = null
@@ -381,7 +390,11 @@ async function removeItem(item) {
   context.value = null
   const note = item.is_group ? '中のチャットはフォルダの外に移動します。' : 'すべての分岐が削除されます。'
   if (!confirm(`「${item.name}」を削除しますか？ ${note}`)) return
-  if (await libraryAction(itemPath(item), 'DELETE') && item.id === session.value) resetChat()
+  if (await libraryAction(itemPath(item), 'DELETE')) {
+    if (item.id === session.value) resetChat()
+    if (item.id === draftGroupId.value) draftGroupId.value = null
+    collapsedGroups.value.delete(item.id)
+  }
 }
 
 function startDrag(event, item) {
@@ -449,7 +462,7 @@ function clearTouchDrag() {
 
 function swipeStart(event) {
   cancelSwipe()
-  if (event.touches.length !== 1 || modal.value || event.target.closest('.touch-handle')
+  if (event.touches.length !== 1 || modal.value || event.target.closest('.touch-handle, .resize-handle')
     || !matchMedia('(max-width: 700px)').matches) return
   const { clientX, clientY } = event.touches[0]
   touch = { x: clientX, y: clientY, openSide: left.value ? 'left' : right.value ? 'right' : null }
@@ -482,7 +495,7 @@ function swipeEnd(event) {
   if (swipe.value) {
     if (event.cancelable) event.preventDefault()
     const { side, progress } = swipe.value
-    const open = touch.openSide ? progress > 0.5 : progress >= 0.5
+    const open = touch.openSide ? progress > 0.7 : progress >= 0.3
     left.value = side === 'left' && open
     right.value = side === 'right' && open
   }
@@ -494,11 +507,17 @@ function cancelSwipe() {
   swipe.value = null
 }
 
-function resize(event) {
+function resize(event, side) {
+  if (!event.isPrimary || event.button !== 0) return
   const handle = event.currentTarget
+  const sidebar = side === 'left' ? leftDrawer : rightDrawer
+  const width = side === 'left' ? leftWidth : rightWidth
+  const initialWidth = sidebar.value.getBoundingClientRect().width
+  const direction = side === 'left' ? 1 : -1
+  const maximum = innerWidth * (matchMedia('(max-width: 700px)').matches ? 0.86 : right.value ? 0.4 : 0.5)
   handle.setPointerCapture(event.pointerId)
   handle.onpointermove = move => {
-    rightWidth.value = Math.max(210, Math.min(innerWidth * 0.5, innerWidth - move.clientX))
+    width.value = Math.min(maximum, Math.max(180, initialWidth + direction * (move.clientX - event.clientX)))
   }
   handle.onlostpointercapture = () => { handle.onpointermove = null }
 }
@@ -517,13 +536,15 @@ onUnmounted(() => source?.close())
       <p v-if="error" class="error" role="alert">{{ error }}</p>
     </form>
   </main>
-  <div v-else class="workspace" :class="{ 'has-tree': right }" :style="{ '--tree-width': `${rightWidth}px` }"
+  <div v-else class="workspace" :class="{ 'has-tree': right }"
+    :style="{ '--library-width': leftWidth === null ? null : `${leftWidth}px`, '--tree-width': rightWidth === null ? null : `${rightWidth}px` }"
     @click="context = null" @keydown.esc="context = null" @touchstart.passive="swipeStart"
     @touchmove="swipeMove" @touchend="swipeEnd" @touchcancel="cancelSwipe">
     <button v-if="left || right || swipe" class="drawer-backdrop"
       :style="{ opacity: swipe?.progress }" aria-label="サイドバーを閉じる" @click="left = right = false"></button>
     <aside ref="leftDrawer" class="library" :class="{ open: left, swiping: swipe?.side === 'left' }"
       :style="swipe?.side === 'left' ? { '--drawer-progress': swipe.progress } : null">
+      <div class="resize-handle" aria-hidden="true" @pointerdown="resize($event, 'left')"></div>
       <header>
         <div class="bar"><h1>AckChat</h1><button class="icon-button" :aria-label="dark ? 'ライトモード' : 'ダークモード'" @click="dark = !dark"><Icon :name="dark ? 'sun' : 'moon'" /></button></div>
         <hr>
@@ -535,16 +556,16 @@ onUnmounted(() => source?.close())
       </header>
       <nav class="library-list" aria-labelledby="library-heading" @dragover.prevent @drop.self.prevent="drop(null)">
         <template v-for="section in librarySections" :key="section.item.id">
-          <div v-for="item in [section.item, ...section.children]" :key="item.id"
+          <div v-for="item in [section.item, ...(collapsedGroups.has(section.item.id) ? [] : section.children)]" :key="item.id"
             class="library-row" :class="{ child: item.group_id, active: item.id === session, 'drop-target': touchTarget === item.id }"
             :data-library-item="item.id"
             :draggable="rename?.id !== item.id" @dragstart="startDrag($event, item)" @dragend="dragging = null"
             @dragover.prevent @drop.stop.prevent="dropOn($event, item)" @contextmenu.prevent="editContext($event, item)">
             <input v-if="rename?.id === item.id" v-model="rename.name" maxlength="160" class="rename-input" aria-label="名前"
               @blur="saveName(item)" @keydown.enter.prevent="saveName(item)" @keydown.esc.stop="rename = null">
-             <button v-else-if="item.is_group && !session" class="library-name" :disabled="pending"
-               :aria-pressed="currentGroup?.id === item.id" @click="selectDraftGroup(item)"><Icon name="folder" /><span>{{ item.name }}</span></button>
-             <div v-else-if="item.is_group" class="library-name"><Icon name="folder" /><span>{{ item.name }}</span></div>
+             <button v-else-if="item.is_group" class="library-name" :disabled="pending"
+               :aria-pressed="draftGroupId === item.id" :aria-expanded="!collapsedGroups.has(item.id)"
+               @click="selectDraftGroup(item)"><Icon :name="collapsedGroups.has(item.id) ? 'folder' : 'folder-open'" /><span>{{ item.name }}</span></button>
             <button v-else class="library-name" @click="openSession(item.id)"><span>{{ item.name }}</span></button>
              <button v-if="rename?.id !== item.id" class="touch-handle" :aria-label="`${item.name} をドラッグして移動`"
                draggable="false" @pointerdown.stop="touchDragStart($event, item)" @pointermove="touchDragMove"
@@ -555,7 +576,8 @@ onUnmounted(() => source?.close())
                <Icon name="pin" :solid="item.pinned" />
              </button>
           </div>
-          <p v-if="section.item.is_group && !section.children.length" class="library-empty muted">フォルダは空です</p>
+          <p v-if="section.item.is_group && !section.children.length && !collapsedGroups.has(section.item.id)"
+            class="library-empty muted">フォルダは空です</p>
         </template>
         <div class="drop-end" :class="{ 'drop-target': touchTarget === 'end' }" @dragover.prevent @drop.stop.prevent="drop(null)"></div>
       </nav>
@@ -633,7 +655,7 @@ onUnmounted(() => source?.close())
 
     <aside ref="rightDrawer" class="tree-sidebar" :class="{ open: right, swiping: swipe?.side === 'right' }"
       :style="swipe?.side === 'right' ? { '--drawer-progress': swipe.progress } : null">
-      <div class="resize-handle" aria-hidden="true" @pointerdown="resize"></div>
+      <div class="resize-handle" aria-hidden="true" @pointerdown="resize($event, 'right')"></div>
       <header class="bar"><strong>分岐ツリー</strong><button class="icon-button" aria-label="ツリーを閉じる" @click="right = false">×</button></header>
       <nav class="tree-list" aria-label="分岐">
         <template v-for="turn in path" :key="turn.id">
