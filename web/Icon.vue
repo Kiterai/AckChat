@@ -9,7 +9,7 @@ defineProps({ name: String, solid: Boolean })
     <path v-else-if="name === 'folder'" d="M3 19V5h7l2 2h9v12Z" />
     <path v-else-if="name === 'folder-open'" d="M3 19V5h7l2 2h8v4M3 19l3-8h16l-3 8Z" />
     <path v-else-if="name === 'archive'" d="M3 4h18v5H3ZM5 9v11h14V9m-9 4h4" />
-    <path v-else-if="name === 'pin'" d="M12 16v5M8 3h8l-1 2v5l3 4v2H6v-2l3-4V5Z" :fill="solid ? 'currentColor' : 'none'" />
+    <path v-else-if="name === 'pin'" d="M12 16v5M8 3h8l-1 2v5l3 4v2H6v-2l3-4V5Z" transform="rotate(45 12 12)" :fill="solid ? 'currentColor' : 'none'" />
     <g v-else-if="name === 'search'"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></g>
     <path v-else-if="name === 'moon'" d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z" />
     <g v-else-if="name === 'sun'"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
