@@ -86,6 +86,10 @@ pub struct Agent {
     pub name: String,
     pub backend: String,
     pub system_prompt: String,
+    #[serde(default)]
+    pub time_info: bool,
+    #[serde(default)]
+    pub model_info: bool,
 }
 
 impl Agent {
@@ -147,13 +151,18 @@ pub async fn settings(State(app): State<App>) -> Result<Json<Value>> {
 
 pub async fn create_agent(State(app): State<App>, Json(agent): Json<Agent>) -> Result<StatusCode> {
     agent.validate()?;
-    sqlx::query("INSERT INTO agents (id, name, backend, system_prompt) VALUES ($1, $2, $3, $4)")
-        .bind(Uuid::new_v4())
-        .bind(agent.name.trim())
-        .bind(agent.backend)
-        .bind(agent.system_prompt)
-        .execute(&app.db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO agents (id, name, backend, system_prompt, time_info, model_info)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(agent.name.trim())
+    .bind(&agent.backend)
+    .bind(agent.system_prompt)
+    .bind(agent.backend == "api" && agent.time_info)
+    .bind(agent.backend == "api" && agent.model_info)
+    .execute(&app.db)
+    .await?;
     Ok(StatusCode::CREATED)
 }
 
@@ -163,14 +172,19 @@ pub async fn update_agent(
     Json(agent): Json<Agent>,
 ) -> Result<StatusCode> {
     agent.validate()?;
-    if sqlx::query("UPDATE agents SET name = $2, backend = $3, system_prompt = $4 WHERE id = $1")
-        .bind(id)
-        .bind(agent.name.trim())
-        .bind(agent.backend)
-        .bind(agent.system_prompt)
-        .execute(&app.db)
-        .await?
-        .rows_affected()
+    if sqlx::query(
+        "UPDATE agents SET name = $2, backend = $3, system_prompt = $4,
+                                   time_info = $5, model_info = $6 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(agent.name.trim())
+    .bind(&agent.backend)
+    .bind(agent.system_prompt)
+    .bind(agent.backend == "api" && agent.time_info)
+    .bind(agent.backend == "api" && agent.model_info)
+    .execute(&app.db)
+    .await?
+    .rows_affected()
         == 0
     {
         return Err(Error::missing());
@@ -200,6 +214,7 @@ pub struct Connection {
     pub base: String,
     pub secret: Vec<u8>,
     pub models: Vec<String>,
+    pub model_names: SqlJson<BTreeMap<String, String>>,
     pub model_efforts: SqlJson<BTreeMap<String, ModelEffort>>,
 }
 

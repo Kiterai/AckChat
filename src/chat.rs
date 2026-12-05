@@ -75,14 +75,15 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
         ));
     }
     refresh?;
-    let agent: Agent =
-        sqlx::query_as("SELECT name, backend, system_prompt FROM agents WHERE id = $1")
-            .bind(input.agent_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(Error::missing)?;
+    let agent: Agent = sqlx::query_as(
+        "SELECT name, backend, system_prompt, time_info, model_info FROM agents WHERE id = $1",
+    )
+    .bind(input.agent_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(Error::missing)?;
     let connection: Connection = sqlx::query_as(
-        "SELECT kind, base, secret, model_efforts,
+        "SELECT kind, base, secret, model_efforts, model_names,
                 CASE WHEN models_expires_at > now() THEN models ELSE ARRAY[]::text[] END AS models
              FROM connections WHERE id = $1",
     )
@@ -182,7 +183,8 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
         Vec::new()
     };
     let snapshot = json!({
-        "id": input.agent_id, "name": agent.name, "backend": agent.backend, "system_prompt": agent.system_prompt
+        "id": input.agent_id, "name": agent.name, "backend": agent.backend, "system_prompt": agent.system_prompt,
+        "time_info": agent.time_info, "model_info": agent.model_info
     });
     sqlx::query(
         "INSERT INTO turns (id, session_id, parent_id, prompt, state, agent, connection_id, model, effort)
@@ -213,6 +215,7 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
                 &agent.system_prompt,
                 effort.as_deref(),
                 Some(input.id),
+                Some(&agent),
             )
             .await;
         let error = result.as_ref().err().map(String::as_str);
@@ -264,11 +267,108 @@ struct Provider {
 impl Provider {
     async fn generate(
         &self,
-        messages: Vec<Value>,
+        mut messages: Vec<Value>,
         instructions: &str,
         effort: Option<&str>,
         turn: Option<Uuid>,
+        agent: Option<&Agent>,
     ) -> std::result::Result<String, String> {
+        let anthropic = self.connection.kind == "anthropic";
+        let tools = agent.map_or_else(Vec::new, |agent| {
+            let mut tools = Vec::new();
+            if agent.time_info {
+                tools.push(function_tool(
+                    anthropic,
+                    "get_current_time",
+                    "Get the current date and time.",
+                ));
+            }
+            if agent.model_info {
+                tools.push(function_tool(
+                    anthropic,
+                    "get_model_info",
+                    "Get the ID and display name of the current model.",
+                ));
+            }
+            tools
+        });
+        let mut answer = String::new();
+        for _ in 0..8 {
+            let round = self
+                .stream_round(&messages, instructions, effort, turn, &tools, &mut answer)
+                .await?;
+            let calls = round.calls(anthropic);
+            if calls.is_empty() {
+                return Ok(answer);
+            }
+            if calls.len() > 8 {
+                return Err("ツール呼び出しの上限を超えました".into());
+            }
+            let mut results = Vec::new();
+            for call in calls {
+                let output = self
+                    .run_tool(agent, call["name"].as_str().unwrap_or_default())
+                    .await;
+                if anthropic {
+                    let id = call["id"]
+                        .as_str()
+                        .ok_or("ツール呼び出し ID がありません")?;
+                    results.push(json!({ "type": "tool_result", "tool_use_id": id, "content": output.to_string(),
+                        "is_error": output.get("error").is_some() }));
+                } else {
+                    let id = call["call_id"]
+                        .as_str()
+                        .ok_or("ツール呼び出し ID がありません")?;
+                    results.push(json!({ "type": "function_call_output", "call_id": id, "output": output.to_string() }));
+                }
+            }
+            if anthropic {
+                messages.push(json!({ "role": "assistant", "content": round.items }));
+                messages.push(json!({ "role": "user", "content": results }));
+            } else {
+                messages.extend(round.items);
+                messages.extend(results);
+            }
+        }
+        Err("ツール呼び出しの上限を超えました".into())
+    }
+
+    async fn run_tool(&self, agent: Option<&Agent>, name: &str) -> Value {
+        let Some(agent) = agent else {
+            return json!({ "error": "Tool is disabled" });
+        };
+        match name {
+            "get_current_time" if agent.time_info => {
+                let zone = std::env::var("TZ").unwrap_or_else(|_| "UTC".into());
+                sqlx::query_scalar(
+                    "SELECT jsonb_build_object(
+                        'utc', to_char(t AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                        'local_time', t AT TIME ZONE $1, 'time_zone', $1::text)
+                     FROM (SELECT clock_timestamp() AS t) AS clock",
+                )
+                .bind(zone)
+                .fetch_one(&self.app.db)
+                .await
+                .unwrap_or_else(|_| json!({ "error": "Current time unavailable" }))
+            }
+            "get_model_info" if agent.model_info => json!({
+                "model_id": self.model,
+                "display_name": self.connection.model_names.get(&self.model).unwrap_or(&self.model),
+                "provider": self.connection.kind
+            }),
+            _ => json!({ "error": "Tool is disabled" }),
+        }
+    }
+
+    async fn stream_round(
+        &self,
+        messages: &[Value],
+        instructions: &str,
+        effort: Option<&str>,
+        turn: Option<Uuid>,
+        tools: &[Value],
+        output: &mut String,
+    ) -> std::result::Result<ToolRound, String> {
         let base = self.connection.base.trim_end_matches('/');
         let request = if self.connection.kind == "anthropic" {
             let mut body = json!({
@@ -277,6 +377,9 @@ impl Provider {
             });
             if !instructions.is_empty() {
                 body["system"] = json!(instructions);
+            }
+            if !tools.is_empty() {
+                body["tools"] = json!(tools);
             }
             if let Some(effort) = effort {
                 body["output_config"] = json!({ "effort": effort });
@@ -301,6 +404,12 @@ impl Provider {
             if !instructions.is_empty() {
                 body["instructions"] = json!(instructions);
             }
+            if !tools.is_empty() {
+                body["tools"] = json!(tools);
+                if base == "https://api.openai.com/v1" {
+                    body["include"] = json!(["reasoning.encrypted_content"]);
+                }
+            }
             if turn.is_none() {
                 body["max_output_tokens"] = json!(256);
             }
@@ -323,11 +432,11 @@ impl Provider {
                 response.status().as_u16()
             ));
         }
-        let mut output = String::new();
+        let mut round = ToolRound::default();
         let mut pending = Vec::new();
         let mut event = String::new();
         let mut last_save = Instant::now() - Duration::from_secs(1);
-        let mut saved_len = 0;
+        let mut saved_len = output.len();
         let mut finished = false;
         let mut failure = None;
         loop {
@@ -347,7 +456,11 @@ impl Provider {
                 let line = line.strip_suffix(b"\r").unwrap_or(line);
                 if line.is_empty() {
                     if let Ok(value) = serde_json::from_str::<Value>(&event) {
-                        match value["type"].as_str().unwrap_or_default() {
+                        let kind = value["type"].as_str().unwrap_or_default();
+                        if !tools.is_empty() {
+                            round.observe(kind, &value);
+                        }
+                        match kind {
                             "response.output_text.delta" | "response.refusal.delta" => {
                                 output.push_str(value["delta"].as_str().unwrap_or_default());
                             }
@@ -378,7 +491,10 @@ impl Provider {
                 }
             }
             pending.drain(..consumed);
-            if output.len() > 2 * 1024 * 1024 || pending.len() + event.len() > 4 * 1024 * 1024 {
+            if output.len() > 2 * 1024 * 1024
+                || pending.len() + event.len() > 4 * 1024 * 1024
+                || round.bytes > 4 * 1024 * 1024
+            {
                 failure = Some("回答が保存可能なサイズを超えました");
                 break;
             }
@@ -386,7 +502,7 @@ impl Provider {
                 && output.len() != saved_len
                 && last_save.elapsed() >= Duration::from_millis(150)
             {
-                self.save(id, &output).await?;
+                self.save(id, output).await?;
                 last_save = Instant::now();
                 saved_len = output.len();
             }
@@ -398,7 +514,7 @@ impl Provider {
             && output.len() != saved_len
             && output.len() <= 2 * 1024 * 1024
         {
-            self.save(id, &output).await?;
+            self.save(id, output).await?;
         }
         if let Some(message) = failure {
             return Err(message.into());
@@ -406,7 +522,7 @@ impl Provider {
         if !finished {
             return Err("回答の完了イベントを受信できませんでした".into());
         }
-        Ok(output)
+        Ok(round)
     }
 
     async fn save(&self, id: Uuid, answer: &str) -> std::result::Result<(), String> {
@@ -430,6 +546,7 @@ impl Provider {
                 "次の会話の短いタイトルを、本文と同じ言語で1行だけ返してください。",
                 None,
                 None,
+                None,
             )
             .await
             .ok()?;
@@ -442,6 +559,146 @@ impl Provider {
             .take(80)
             .collect();
         (!title.is_empty()).then_some(title)
+    }
+}
+
+fn function_tool(anthropic: bool, name: &str, description: &str) -> Value {
+    let schema = json!({ "type": "object", "properties": {}, "additionalProperties": false });
+    if anthropic {
+        json!({ "name": name, "description": description, "input_schema": schema })
+    } else {
+        json!({ "type": "function", "name": name, "description": description, "parameters": schema })
+    }
+}
+
+#[derive(Default)]
+struct ToolRound {
+    items: Vec<Value>,
+    partial_input: String,
+    bytes: usize,
+}
+
+impl ToolRound {
+    fn calls(&self, anthropic: bool) -> Vec<&Value> {
+        let kind = if anthropic {
+            "tool_use"
+        } else {
+            "function_call"
+        };
+        self.items
+            .iter()
+            .filter(|item| item["type"] == kind)
+            .collect()
+    }
+
+    fn observe(&mut self, kind: &str, value: &Value) {
+        match kind {
+            "response.completed" => {
+                self.items = value["response"]["output"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            "content_block_start" => {
+                self.partial_input.clear();
+                self.items.push(value["content_block"].clone());
+                self.bytes += value["content_block"].to_string().len();
+            }
+            "content_block_delta" => {
+                if let Some(block) = value["index"]
+                    .as_u64()
+                    .and_then(|index| self.items.get_mut(index as usize))
+                {
+                    let delta = &value["delta"];
+                    let field = match delta["type"].as_str().unwrap_or_default() {
+                        "input_json_delta" => "partial_json",
+                        "text_delta" => "text",
+                        "thinking_delta" => "thinking",
+                        "signature_delta" => "signature",
+                        _ => return,
+                    };
+                    let addition = delta[field].as_str().unwrap_or_default();
+                    self.bytes += addition.len();
+                    if field == "partial_json" {
+                        self.partial_input.push_str(addition);
+                    } else if let Some(Value::String(text)) = block.get_mut(field) {
+                        text.push_str(addition);
+                    } else {
+                        block[field] = json!(addition);
+                    }
+                }
+            }
+            "content_block_stop" if !self.partial_input.is_empty() => {
+                if let Some(block) = value["index"]
+                    .as_u64()
+                    .and_then(|index| self.items.get_mut(index as usize))
+                    && let Ok(input) = serde_json::from_str::<Value>(&self.partial_input)
+                {
+                    block["input"] = input;
+                }
+                self.partial_input.clear();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tool_tests {
+    use super::*;
+
+    #[test]
+    fn responses_keeps_reasoning_and_call_ids_for_stateless_continuation() {
+        let output = json!([
+            {"type": "reasoning", "id": "rs_1", "encrypted_content": "signed"},
+            {"type": "function_call", "call_id": "call_1", "name": "get_model_info", "arguments": "{}"}
+        ]);
+        let mut round = ToolRound::default();
+        round.observe(
+            "response.completed",
+            &json!({ "response": { "output": output } }),
+        );
+        assert_eq!(round.calls(false)[0]["call_id"], "call_1");
+        assert_eq!(round.items, output.as_array().unwrap().clone());
+    }
+
+    #[test]
+    fn anthropic_reconstructs_signed_thinking_and_streamed_tool_input() {
+        let mut round = ToolRound::default();
+        for (kind, event) in [
+            (
+                "content_block_start",
+                json!({"index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}),
+            ),
+            (
+                "content_block_delta",
+                json!({"index": 0, "delta": {"type": "thinking_delta", "thinking": "reasoning"}}),
+            ),
+            (
+                "content_block_delta",
+                json!({"index": 0, "delta": {"type": "signature_delta", "signature": "signed"}}),
+            ),
+            ("content_block_stop", json!({"index": 0})),
+            (
+                "content_block_start",
+                json!({"index": 1, "content_block": {"type": "tool_use", "id": "tool_1", "name": "get_model_info", "input": {}}}),
+            ),
+            (
+                "content_block_delta",
+                json!({"index": 1, "delta": {"type": "input_json_delta", "partial_json": "{"}}),
+            ),
+            (
+                "content_block_delta",
+                json!({"index": 1, "delta": {"type": "input_json_delta", "partial_json": "}"}}),
+            ),
+            ("content_block_stop", json!({"index": 1})),
+        ] {
+            round.observe(kind, &event);
+        }
+        assert_eq!(round.items[0]["thinking"], "reasoning");
+        assert_eq!(round.items[0]["signature"], "signed");
+        assert_eq!(round.calls(true)[0]["id"], "tool_1");
+        assert_eq!(round.calls(true)[0]["input"], json!({}));
     }
 }
 

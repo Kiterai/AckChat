@@ -36,7 +36,7 @@ button, input, textarea, select {
 button:not(:disabled):hover, summary:not([aria-disabled="true"]):hover { background: var(--surface); }
 button:disabled, summary[aria-disabled="true"] { opacity: .52; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-input:not([type="radio"]), textarea { min-width: 0; width: 100%; }
+input:not([type="radio"], [type="checkbox"]), textarea { min-width: 0; width: 100%; }
 textarea { resize: vertical; }
 svg { width: 1.2rem; height: 1.2rem; flex: none; vertical-align: middle; }
 hr { border: 0; border-top: 1px solid var(--line); margin: .9rem 0; }

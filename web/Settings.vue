@@ -20,7 +20,7 @@ const mode = computed({
 
 function openAgent(item) {
   error.value = ''
-  agent.value = item ? { ...item } : { id: null, name: '', backend: 'api', system_prompt: '' }
+  agent.value = { id: null, name: '', backend: 'api', system_prompt: '', time_info: false, model_info: false, ...item }
 }
 
 function cancelAgent() {
@@ -42,9 +42,10 @@ async function action(operation) {
 
 function saveAgent() {
   action(async () => {
-    const { id, name, backend, system_prompt } = agent.value
+    const { id, name, backend, system_prompt, time_info, model_info } = agent.value
     await api(id ? `/agents/${id}` : '/agents', id ? 'PATCH' : 'POST', {
       name, backend, system_prompt: backend === 'api' ? system_prompt : '',
+      time_info, model_info,
     })
     agent.value = null
     await props.reload()
@@ -125,7 +126,11 @@ function saveAccount() {
           <label v-if="mode === 'cli'"><span>使用エージェント</span>
             <select v-model="agent.backend"><option v-for="(name, id) in backends" :key="id" :value="id">{{ name }}</option></select>
           </label>
-          <label v-else class="multiline"><span>システムプロンプト</span><textarea v-model="agent.system_prompt" rows="4"></textarea></label>
+          <template v-else>
+            <label class="multiline"><span>システムプロンプト</span><textarea v-model="agent.system_prompt" rows="4"></textarea></label>
+            <label><span>現在時刻の取得</span><input v-model="agent.time_info" type="checkbox" role="switch"></label>
+            <label><span>モデル情報の取得</span><input v-model="agent.model_info" type="checkbox" role="switch"></label>
+          </template>
           <div class="settings-actions">
             <button :disabled="busy">{{ agent.id ? '適用' : '+追加' }}</button>
             <button class="danger" type="button" :disabled="busy" @click="cancelAgent">キャンセル</button>
