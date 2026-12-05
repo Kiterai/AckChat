@@ -15,6 +15,8 @@
 
 Chromium 152 上で `MessageMarkdown.vue` をマウントし、サニタイズ後の MathML 要素、数式のレイアウト、生成途中からの更新を確認した。主な退行ケースは `node --test web/message-markdown.test.js` で再確認できる。
 
+KaTeX の MathML に含まれる `annotation` 要素には TeX 原文が入る。サニタイズで要素だけが除去されると原文が数式の直後に露出するため、注釈の中身も除去する。文中の分数と別行立ての積分で、数式だけが残ることを Chromium で確認した。
+
 ## 保留事項
 
 | 入力・論点 | 現状と保留理由 |

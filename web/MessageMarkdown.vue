@@ -63,7 +63,12 @@ const props = defineProps({ text: String, running: Boolean })
 const root = ref(null)
 const rendered = computed(() => {
   const diagrams = props.running ? null : []
-  return { html: DOMPurify.sanitize(markdown.render(props.text ?? '', { diagrams })), diagrams }
+  const html = DOMPurify.sanitize(markdown.render(props.text ?? '', { diagrams }), {
+    // KaTeX stores the TeX source in MathML annotations. Drop their text too.
+    FORBID_TAGS: ['annotation'],
+    ADD_FORBID_CONTENTS: ['annotation'],
+  })
+  return { html, diagrams }
 })
 
 watchEffect(cleanup => {
