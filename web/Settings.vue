@@ -133,10 +133,13 @@ function saveAccount() {
           <template v-else>
             <label class="multiline"><span>システムプロンプト</span><textarea v-model="agent.system_prompt" rows="4"></textarea></label>
             <div class="web-search-setting">
-              <label><span>Web検索</span><input v-model="agent.web_search_enabled" type="checkbox" role="switch"></label>
-              <select v-model="agent.web_search_provider" :disabled="!agent.web_search_enabled" aria-label="Web検索の提供元">
-                <option v-for="(name, id) in searchProviders" :key="id" :value="id">{{ name }}</option>
-              </select>
+              <label for="agent-web-search">Web検索</label>
+              <div class="web-search-controls">
+                <input id="agent-web-search" v-model="agent.web_search_enabled" type="checkbox" role="switch">
+                <select v-model="agent.web_search_provider" :disabled="!agent.web_search_enabled" aria-label="Web検索の提供元">
+                  <option v-for="(name, id) in searchProviders" :key="id" :value="id">{{ name }}</option>
+                </select>
+              </div>
             </div>
             <label><span>現在時刻の取得</span><input v-model="agent.time_info" type="checkbox" role="switch"></label>
             <label><span>モデル情報の取得</span><input v-model="agent.model_info" type="checkbox" role="switch"></label>

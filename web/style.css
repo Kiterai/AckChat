@@ -75,8 +75,6 @@ input[type="checkbox"][role="switch"]:checked::before { background: var(--backgr
   input[type="checkbox"][role="switch"]:checked::before { background: HighlightText; }
   input[type="checkbox"][role="switch"]:focus-visible { outline-color: Highlight; }
 }
-.web-search-setting, .web-search-setting label { display: flex; align-items: center; gap: .5rem; }
-.web-search-setting select:disabled { opacity: .55; }
 textarea { resize: vertical; }
 svg { width: 1.2rem; height: 1.2rem; flex: none; vertical-align: middle; }
 hr { border: 0; border-top: 1px solid var(--line); margin: .9rem 0; }
@@ -235,6 +233,11 @@ dialog::backdrop { background: rgb(0 0 0 / .38); }
 .settings nav button { text-align: left; border: 0; background: transparent; }
 .settings nav button:hover, .settings nav button[aria-pressed="true"] { background: var(--surface); }
 .settings-content { min-width: 0; container-type: inline-size; }
+.web-search-setting, .web-search-controls { display: flex; align-items: center; gap: .5rem; }
+.web-search-setting { justify-content: space-between; }
+.web-search-setting label { white-space: nowrap; }
+.web-search-controls, .web-search-controls select { min-width: 0; }
+.web-search-controls select:disabled { opacity: .55; }
 @container (min-width: 29rem) {
   .list-form > label:not(.multiline) {
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
