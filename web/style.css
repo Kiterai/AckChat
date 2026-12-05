@@ -120,19 +120,27 @@ article { margin: .75rem 0 1.7rem; }
 @keyframes pulse { 0%, 70%, 100% { opacity: .35; } 35% { opacity: 1; color: var(--accent); } }
 .composer { border: 1px solid var(--line); border-radius: .85rem; padding: .55rem; }
 .composer.disabled { opacity: .58; }
-.compose-top, .compose-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; font-size: .87rem; }
-.compose-top label { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; }
-.compose-top > span { overflow-wrap: anywhere; }
+.compose-top, .compose-controls, .compose-options { display: flex; align-items: center; gap: .4rem; font-size: .87rem; }
+.compose-top, .compose-options { overflow-x: auto; white-space: nowrap; padding: .18rem; }
+.compose-setting { display: flex; align-items: center; gap: .35rem; flex: none; }
+.compose-top > button, .compose-options > button { flex: none; }
+.composer button, .composer select { border: 0; background: transparent; }
+.composer select:not(:disabled):hover { background: var(--surface); }
+.compose-message { position: relative; }
+.shortcut { position: absolute; top: 0; right: .25rem; background: var(--background); pointer-events: none; }
 .composer textarea { display: block; max-height: 45vh; border: none; min-height: 3rem; padding: .65rem .25rem; }
 .compose-controls { border-top: 1px solid var(--line); padding-top: .4rem; }
+.compose-options { min-width: 0; }
 .compose-controls svg:not(.send svg) { width: 1rem; }
-.shortcut, .send { margin-left: auto; }
-.send { color: var(--accent); }
-.effort { position: relative; }
-.effort summary { display: block; border: 1px solid var(--line); padding: .42rem .65rem; border-radius: .45rem; }
-.effort summary::-webkit-details-marker { display: none; }
-.effort > div { position: absolute; bottom: calc(100% + .25rem); z-index: 2; display: grid; background: var(--background); border: 1px solid var(--line); border-radius: .45rem; }
-.effort button { text-align: left; border: 0; }
+.send { color: var(--accent); margin-left: auto; flex: none; }
+.effort {
+  position: fixed; inset: auto; margin: 0; padding: .25rem; color: var(--text);
+  background: var(--background); border: 1px solid var(--line); border-radius: .45rem;
+  max-height: 45dvh; overflow-y: auto;
+}
+.effort:popover-open { display: grid; }
+.effort button { text-align: left; }
+.effort button[aria-pressed="true"] { background: var(--surface); }
 .tree-sidebar { border-left: 1px solid var(--line); }
 .resize-handle { position: absolute; inset: 0 auto 0 -4px; z-index: 1; width: 8px; touch-action: none; cursor: col-resize; }
 .library .resize-handle { inset: 0 -4px 0 auto; }

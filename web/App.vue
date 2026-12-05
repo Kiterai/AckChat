@@ -30,6 +30,9 @@ const agentId = ref('')
 const modelId = ref('')
 const loadingModels = ref(false)
 const effort = ref('default')
+const access = ref('none')
+const effortMenu = ref(null)
+const accessNames = { none: 'なし', group: 'セッショングループ内', all: '全て' }
 const modal = ref('')
 const filter = ref('')
 const detail = ref(null)
@@ -201,9 +204,7 @@ function resetChat() {
   branch.value = null
   expanded.value = null
   draft.value = ''
-  agentId.value = ''
-  modelId.value = ''
-  effort.value = 'default'
+  applyTurnSettings()
   error.value = ''
   retry = null
   left.value = false
@@ -245,6 +246,7 @@ async function openSession(id, target, role) {
     branch.value = null
     expanded.value = null
     leaf.value = latestLeaf(tree.value, target ?? null)
+    applyTurnSettings(tree.value.byId.get(leaf.value))
     left.value = false
     modal.value = ''
     const active = turns.value.find(turn => turn.state === 'running')
@@ -286,7 +288,7 @@ async function send() {
   const message = {
     session_id: session.value, group_id: session.value ? null : currentGroup.value?.id ?? null,
     parent_id: parent, prompt: draft.value, agent_id: agent.value.id,
-    connection_id: model.value.connection.id, model: model.value.modelId, effort: effort.value, access: 'none',
+    connection_id: model.value.connection.id, model: model.value.modelId, effort: effort.value, access: access.value,
   }
   const signature = JSON.stringify(message)
   if (retry?.signature !== signature) retry = { signature, id: crypto.randomUUID?.() ?? uuid() }
@@ -317,6 +319,7 @@ function prepare(turn) {
   if (unavailable.value) return
   if (draft.value && draft.value !== turn.prompt && !confirm('下書きを置き換えて分岐を準備しますか？')) return
   branch.value = turn.id
+  applyTurnSettings(tree.value.byId.get(turn.parent_id))
   draft.value = turn.prompt
   composer.value?.focus()
 }
@@ -326,7 +329,25 @@ function selectTurn(turn, longest = false) {
   leaf.value = target
   branch.value = null
   expanded.value = null
+  applyTurnSettings(tree.value.byId.get(target))
   scrollTo(turn.id)
+}
+
+function applyTurnSettings(turn) {
+  agentId.value = turn?.agent.id ?? ''
+  modelId.value = turn ? `${turn.connection_id}:${turn.model}` : ''
+  effort.value = efforts.value.includes(turn?.effort) ? turn.effort : 'default'
+  access.value = 'none'
+}
+
+function positionEffortMenu(event) {
+  const button = event.currentTarget.getBoundingClientRect()
+  effortMenu.value.style.left = `${button.left}px`
+  effortMenu.value.style.bottom = `${innerHeight - button.top + 4}px`
+}
+
+function closeEffortMenu() {
+  effortMenu.value?.hidePopover()
 }
 
 function version(turn, step) {
@@ -625,29 +646,33 @@ onUnmounted(() => source?.close())
         <p v-if="!agent || !model" class="muted">設定で API エージェントとモデル接続を追加すると送信できます。</p>
         <form class="composer" :class="{ disabled: unavailable }" @submit.prevent="send">
           <div class="compose-top">
-            <span :class="{ muted: !currentGroup }">{{ currentGroup?.name ?? 'グループなし' }}</span>
-            <label>過去のセッションへのアクセス
-              <select :disabled="unavailable" aria-label="過去のセッションへのアクセス">
-                <option>なし</option><option disabled>セッショングループ内</option><option disabled>全て</option>
+            <span class="compose-setting" :class="{ muted: !currentGroup }"><Icon name="folder" />{{ currentGroup?.name ?? 'グループなし' }}</span>
+            <label class="compose-setting"><Icon name="archive" />過去のセッションへのアクセス
+              <select v-model="access" :disabled="unavailable">
+                <option v-for="(name, value) in accessNames" :key="value" :value="value" :disabled="value !== 'none'">{{ name }}</option>
               </select>
             </label>
             <button v-if="branch" type="button" @click="branch = null">分岐準備を取消</button>
-            <span v-if="ctrl" class="muted shortcut">+Enterで送信</span>
           </div>
-          <textarea ref="composer" v-model="draft" :disabled="unavailable" rows="3" maxlength="32000" aria-label="メッセージ" placeholder="メッセージを入力..."
-            @keydown="ctrl = $event.ctrlKey" @keyup="ctrl = $event.ctrlKey" @blur="ctrl = false"
-            @keydown.ctrl.enter.exact="!$event.isComposing && ($event.preventDefault(), send())"></textarea>
+          <div class="compose-message">
+            <span v-if="ctrl" class="muted shortcut">+Enterで送信</span>
+            <textarea ref="composer" v-model="draft" :disabled="unavailable" rows="3" maxlength="32000" aria-label="メッセージ" placeholder="メッセージを入力..."
+              @keydown="ctrl = $event.ctrlKey" @keyup="ctrl = $event.ctrlKey" @blur="ctrl = false"
+              @keydown.ctrl.enter.exact="!$event.isComposing && ($event.preventDefault(), send())"></textarea>
+          </div>
           <div class="compose-controls">
-            <button type="button" :disabled="unavailable" @click="filter = ''; modal = 'agent'">{{ agent?.name ?? 'エージェント' }} <Icon name="down" /></button>
-            <button type="button" :disabled="running || pending || !agent" @click="openModelPicker">{{ model?.name ?? 'モデル' }} <Icon name="down" /></button>
-            <details class="effort">
-              <summary :aria-disabled="unavailable" @click="unavailable && $event.preventDefault()">{{ effort === 'default' ? 'Default' : effort }} <Icon name="down" /></summary>
-              <div>
-                <button v-for="value in efforts" :key="value" type="button" :disabled="unavailable"
-                  @click="effort = value; $event.currentTarget.closest('details').open = false">{{ value === 'default' ? 'Default' : value }}</button>
-              </div>
-            </details>
+            <div class="compose-options" @scroll="closeEffortMenu">
+              <button type="button" :disabled="running || pending || !agent" @click="filter = ''; modal = 'agent'">{{ agent?.name ?? 'エージェント' }} <Icon name="down" /></button>
+              <button type="button" :disabled="running || pending || !agent" @click="openModelPicker">{{ model?.name ?? 'モデル' }} <Icon name="down" /></button>
+              <button type="button" :disabled="unavailable" popovertarget="effort-menu" @click="positionEffortMenu">
+                {{ effort === 'default' ? 'Default' : effort }} <Icon name="down" />
+              </button>
+            </div>
             <button class="icon-button send" :disabled="unavailable || !draft.trim()" aria-label="送信"><Icon name="send" /></button>
+          </div>
+          <div id="effort-menu" ref="effortMenu" class="effort" popover aria-label="エフォート">
+            <button v-for="value in efforts" :key="value" type="button" :disabled="unavailable" :aria-pressed="value === effort"
+              @click="effort = value; closeEffortMenu()">{{ value === 'default' ? 'Default' : value }}</button>
           </div>
         </form>
       </div>
