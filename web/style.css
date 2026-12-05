@@ -57,6 +57,7 @@ h4 { font-size: .95rem; margin-top: .85rem; }
   height: 100dvh;
   display: grid;
   grid-template-columns: 16rem minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
 }
 .workspace.has-tree { grid-template-columns: 16rem minmax(0, 1fr) minmax(0, var(--tree-width)); }
