@@ -15,12 +15,15 @@
     - OpenAI OAuth: /models エンドポイントを使用
         - モデルID: "id"
         - モデル表示名: "display_name"
+        - エフォート: [公式ドキュメント](https://developers.openai.com/api/docs/guides/reasoning?api-mode=responses&site_locale=en#reasoning-effort)に基づく。noneはDefaultとして扱う。
     - OpenAI API互換: /models エンドポイントを使用
         - モデルID: "id"
         - モデル表示名: "id"
+        - エフォート: [公式ドキュメント](https://developers.openai.com/api/docs/guides/reasoning?api-mode=responses&site_locale=en#reasoning-effort)に基づく。noneはDefaultとして扱う。OpenAI公式ではない互換APIの場合、Defaultのみ。
     - Anthropic API: /v1/models エンドポイントを使用
         - モデルID: "id"
         - モデル表示名: "display_name"
+        - エフォート: "capabilities.effort"
 
 ## 未決定
 
