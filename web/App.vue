@@ -27,6 +27,7 @@ const composer = ref(null)
 const historyElement = ref(null)
 const ctrl = ref(false)
 const pending = ref(false)
+const stopping = ref(null)
 const agentId = ref('')
 const modelId = ref('')
 const loadingModels = ref(false)
@@ -72,7 +73,8 @@ const sidebarPath = computed(() => {
   const index = path.value.findIndex(turn => turn.id === expanded.value)
   return index < 0 ? path.value : path.value.slice(0, index + 1)
 })
-const running = computed(() => turns.value.some(turn => turn.state === 'running'))
+const activeTurn = computed(() => turns.value.find(turn => turn.state === 'running'))
+const running = computed(() => Boolean(activeTurn.value))
 const branchOrdinal = computed(() => tree.value.byId.get(branch.value)?.ordinal ?? Infinity)
 const currentSession = computed(() => items.value.find(item => item.id === session.value))
 const title = computed(() => currentSession.value?.name ?? '新規チャット')
@@ -365,6 +367,21 @@ function follow(id, request) {
         report(failure)
       }
     }
+  }
+}
+
+async function stopResponse() {
+  const id = activeTurn.value?.id
+  if (!id || stopping.value === id) return
+  const request = selection
+  stopping.value = id
+  error.value = ''
+  try {
+    await api(`/turns/${id}/stop`, 'POST')
+  } catch (failure) {
+    if (selection === request) report(failure)
+  } finally {
+    if (stopping.value === id) stopping.value = null
   }
 }
 
@@ -807,7 +824,7 @@ onUnmounted(() => {
       <div class="compose-area">
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="!agent || !model" class="muted">設定で API エージェントとモデル接続を追加すると送信できます。</p>
-        <form class="composer" :class="{ disabled: unavailable }" @submit.prevent="send">
+        <form class="composer" :class="{ disabled: unavailable && !running }" @submit.prevent="send">
           <div class="compose-top">
             <span class="compose-setting" :class="{ muted: !currentGroup }"><Icon name="folder" />{{ currentGroup?.name ?? 'グループなし' }}</span>
             <label class="compose-setting"><Icon name="archive" />{{ accessLabel }}
@@ -831,7 +848,9 @@ onUnmounted(() => {
                 {{ effort === 'default' ? 'Default' : effort }} <Icon name="down" />
               </button>
             </div>
-            <button class="icon-button send" :disabled="unavailable || !draft.trim()" aria-label="送信"><Icon name="send" /></button>
+            <button v-if="activeTurn" type="button" class="icon-button send" :disabled="stopping === activeTurn.id"
+              aria-label="応答を停止" @click="stopResponse"><Icon name="stop" /></button>
+            <button v-else type="submit" class="icon-button send" :disabled="unavailable || !draft.trim()" aria-label="送信"><Icon name="send" /></button>
           </div>
           <div id="effort-menu" ref="effortMenu" class="effort" popover aria-label="エフォート">
             <button v-for="value in efforts" :key="value" type="button" :disabled="unavailable" :aria-pressed="value === effort"

@@ -19,8 +19,14 @@ use axum::{
 use chacha20poly1305::XChaCha20Poly1305;
 use serde_json::json;
 use sqlx::PgPool;
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::Notify;
 use tower_http::services::{ServeDir, ServeFile};
+use uuid::Uuid;
 
 #[derive(Clone)]
 struct App(Arc<Services>);
@@ -33,6 +39,7 @@ struct Services {
     allowed_bases: Vec<reqwest::Url>,
     password_workers: Arc<tokio::sync::Semaphore>,
     embeddings: Option<vector_search::Embeddings>,
+    active_turns: Mutex<HashMap<Uuid, Arc<Notify>>>,
 }
 
 impl std::ops::Deref for App {
@@ -129,6 +136,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         allowed_bases,
         password_workers: Arc::new(tokio::sync::Semaphore::new(2)),
         embeddings: vector_search::Embeddings::from_env()?,
+        active_turns: Mutex::default(),
     }));
     if let Some(embeddings) = app.embeddings.clone() {
         tokio::spawn(embeddings.index_history(app.db.clone()));
@@ -165,6 +173,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/web-search/{provider}", post(web_search::set_key))
         .route("/turns", post(chat::send))
         .route("/turns/{id}/stream", get(chat::stream))
+        .route("/turns/{id}/stop", post(chat::stop))
         .route("/search", get(search::search))
         .route("/diagrams/plantuml", post(diagrams::plantuml))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_account));

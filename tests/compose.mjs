@@ -11,9 +11,12 @@ const firstPrompt = 'ｶﾞ ＡＢＣ１２３％ _\n1行目'
 const branchPrompt = '別の分岐'
 const summary = 'Compose での確認'
 const responseText = '途中の回答 完了'
+const stopPrompt = '応答を停止するリクエスト'
+const stoppedText = '停止前の回答'
 const requests = []
 let modelRequests = 0
 let cookie
+let stoppedStream
 
 async function request(path, { method = 'GET', body, status = 200, writeHeader = true } = {}) {
   const headers = {}
@@ -148,6 +151,14 @@ async function mockResponses(request, response) {
   const send = event => response.write(`data: ${JSON.stringify(event)}\r\n\r\n`)
   response.writeHead(200, { 'Content-Type': 'text/event-stream' })
   const last = body.input.at(-1)
+  if (last.content === stopPrompt && !body.max_output_tokens) {
+    stoppedStream = once(response, 'close').then(() => !response.writableEnded)
+    send({ type: 'response.output_text.delta', delta: stoppedText })
+    const timer = setTimeout(() => response.end(), 8000)
+    await stoppedStream
+    clearTimeout(timer)
+    return
+  }
   if (last.role === 'user' && ['フォルダ内を参照', '全体を参照'].includes(last.content) && !body.max_output_tokens) {
     assert.ok(body.tools.some(tool => tool.name === 'search_conversation_history'))
     const item = {
@@ -200,6 +211,40 @@ async function libraryWithSummary(id) {
     await delay(250)
   }
   throw new Error('the generated title did not replace the fallback')
+}
+
+async function verifyStop(settings) {
+  const id = crypto.randomUUID()
+  const { session_id } = await request('/api/turns', {
+    method: 'POST', body: {
+      id, prompt: stopPrompt, agent_id: settings.agents[0].id,
+      connection_id: settings.connections[0].id, model: 'verification-model', effort: 'default', access: 'none',
+    },
+  })
+  const history = async () => (await request(`/api/sessions/${session_id}`)).turns[0]
+  let turn
+  for (let attempt = 0; attempt < 40; attempt++) {
+    turn = await history()
+    if (turn.answer === stoppedText) break
+    await delay(50)
+  }
+  assert.equal(turn.state, 'running')
+  assert.equal(turn.answer, stoppedText)
+
+  const stop = options => request(`/api/turns/${id}/stop`, { method: 'POST', status: 204, ...options })
+  await stop({ writeHeader: false, status: 403 })
+  await stop()
+  assert.equal(await Promise.race([stoppedStream, delay(2000, false, { ref: false })]), true)
+  const stream = await request(`/api/turns/${id}/stream`)
+  const terminal = JSON.parse([...stream.matchAll(/^data: (.+)$/gm)].at(-1)[1])
+  assert.equal(terminal.state, 'error')
+  assert.equal(terminal.answer, stoppedText)
+  assert.equal(terminal.error, 'ユーザにより応答が停止されました')
+  assert.ok(Number.isFinite(Date.parse(terminal.responded_at)))
+  await stop()
+  assert.equal((await history()).error, terminal.error)
+  await submit(settings, '停止後の続き', session_id, id)
+  await request(`/api/sessions/${session_id}`, { method: 'DELETE', status: 204 })
 }
 
 async function verifyChat() {
@@ -313,6 +358,7 @@ async function verifyChat() {
     await request(`/api/sessions/${item.session_id}`, { method: 'DELETE', status: 204 })
   }
   await verifyData()
+  await verifyStop(settings)
   await request(`/api/agents/${settings.agents[0].id}`, {
     method: 'PATCH', status: 204, body: { name: '変更後の定義', backend: 'api', system_prompt: '' },
   })

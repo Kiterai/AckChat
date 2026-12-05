@@ -15,8 +15,10 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     convert::Infallible,
+    sync::Arc,
     time::{Duration, Instant},
 };
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -31,6 +33,42 @@ pub struct Send {
     model: String,
     effort: String,
     access: String,
+}
+
+struct ActiveTurn {
+    app: App,
+    id: Uuid,
+    stop: Arc<Notify>,
+}
+
+impl ActiveTurn {
+    fn register(app: App, id: Uuid) -> Self {
+        let stop = Arc::new(Notify::new());
+        app.active_turns.lock().unwrap().insert(id, stop.clone());
+        Self { app, id, stop }
+    }
+}
+
+impl Drop for ActiveTurn {
+    fn drop(&mut self) {
+        self.app.active_turns.lock().unwrap().remove(&self.id);
+    }
+}
+
+pub async fn stop(State(app): State<App>, Path(id): Path<Uuid>) -> Result<StatusCode> {
+    if let Some(stop) = app.active_turns.lock().unwrap().get(&id) {
+        stop.notify_one();
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    // A repeated request, or one arriving just after completion, is a no-op.
+    if !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM turns WHERE id = $1)")
+        .bind(id)
+        .fetch_one(&app.db)
+        .await?
+    {
+        return Err(Error::missing());
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn history(State(app): State<App>, Path(id): Path<Uuid>) -> Result<Json<Value>> {
@@ -232,6 +270,8 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
         .bind(input.id).bind(session_id).bind(input.parent_id).bind(&input.prompt).bind(snapshot)
         .bind(input.connection_id).bind(&input.model).bind(&input.effort).bind(model_display_name)
         .bind(&input.access).execute(&mut *tx).await?;
+    // Register before the running row becomes visible to other requests.
+    let active = ActiveTurn::register(app.clone(), input.id);
     tx.commit().await?;
 
     let mut messages = Vec::new();
@@ -252,32 +292,44 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
     };
     tokio::spawn(async move {
         let start = Instant::now();
-        let result = provider
-            .generate(
+        let mut output = TurnOutput::default();
+        let result = tokio::select! {
+            biased;
+            _ = active.stop.notified() => None,
+            result = provider.generate(
                 messages,
                 &agent.system_prompt,
                 effort.as_deref(),
                 Some(input.id),
                 Some(&agent),
                 history_scope,
-            )
-            .await;
-        let error = result.as_ref().err().map(String::as_str);
-        if let Err(error) =
-            sqlx::query(
-                "UPDATE turns SET state = $2, error = $3, elapsed_ms = $4, responded_at = now() WHERE id = $1",
-            )
-                .bind(input.id)
-                .bind(if error.is_none() { "done" } else { "error" })
-                .bind(error)
-                .bind(start.elapsed().as_millis() as i64)
-                .execute(&provider.app.db)
-                .await
+                &mut output,
+            ) => Some(result),
+        };
+        let stopped = result.is_none();
+        let error = match &result {
+            None => Some("ユーザにより応答が停止されました"),
+            Some(result) => result.as_ref().err().map(String::as_str),
+        };
+        if let Err(error) = sqlx::query(
+            "UPDATE turns SET state = $2, error = $3, elapsed_ms = $4, responded_at = now(),
+                    answer = COALESCE($5, answer), tool_calls = COALESCE($6, tool_calls)
+                 WHERE id = $1 AND state = 'running'",
+        )
+        .bind(input.id)
+        .bind(if error.is_none() { "done" } else { "error" })
+        .bind(error)
+        .bind(start.elapsed().as_millis() as i64)
+        .bind(stopped.then_some(output.answer.as_str()))
+        .bind(stopped.then_some(sqlx::types::Json(&output.tool_calls)))
+        .execute(&provider.app.db)
+        .await
         {
             eprintln!("turn completion: {error}");
         }
+        drop(active);
         if is_first {
-            let title = if result.is_ok() {
+            let title = if matches!(result, Some(Ok(()))) {
                 tokio::time::timeout(Duration::from_secs(20), provider.title(&input.prompt))
                     .await
                     .ok()
@@ -319,7 +371,8 @@ impl Provider {
         turn: Option<Uuid>,
         agent: Option<&Agent>,
         history_scope: Option<HistoryScope>,
-    ) -> std::result::Result<String, String> {
+        output: &mut TurnOutput,
+    ) -> std::result::Result<(), String> {
         let anthropic = self.connection.kind == "anthropic";
         let web_search_key = match agent {
             Some(agent) if agent.web_search_enabled && agent.web_search_provider != "native" => {
@@ -367,7 +420,6 @@ impl Provider {
                 }),
             ));
         }
-        let mut output = TurnOutput::default();
         let search_provider = agent.map(|agent| agent.web_search_provider.as_str());
         let mut remaining_calls = 8;
         for request in 1..=8 {
@@ -379,12 +431,12 @@ impl Provider {
                     turn,
                     &tools,
                     search_provider,
-                    &mut output,
+                    output,
                 )
                 .await?;
             let calls = round.calls(anthropic);
             if calls.is_empty() && !round.paused {
-                return Ok(output.answer);
+                return Ok(());
             }
             if calls.len() > remaining_calls || request == 8 {
                 return Err("ツール呼び出しの上限を超えました".into());
@@ -400,7 +452,7 @@ impl Provider {
                     && let Some(&position) = round.summary_positions.get(&index)
                 {
                     output.tool_calls[position].detail = Some(detail.replace('\0', ""));
-                    self.save(id, &output).await?;
+                    self.save(id, output).await?;
                 }
                 if anthropic {
                     let id = call["id"]
@@ -650,13 +702,15 @@ impl Provider {
     }
 
     async fn save(&self, id: Uuid, output: &TurnOutput) -> std::result::Result<(), String> {
-        let updated = sqlx::query("UPDATE turns SET answer = $2, tool_calls = $3 WHERE id = $1")
-            .bind(id)
-            .bind(&output.answer)
-            .bind(sqlx::types::Json(&output.tool_calls))
-            .execute(&self.app.db)
-            .await
-            .map_err(|_| "回答を保存できません")?;
+        let updated = sqlx::query(
+            "UPDATE turns SET answer = $2, tool_calls = $3 WHERE id = $1 AND state = 'running'",
+        )
+        .bind(id)
+        .bind(&output.answer)
+        .bind(sqlx::types::Json(&output.tool_calls))
+        .execute(&self.app.db)
+        .await
+        .map_err(|_| "回答を保存できません")?;
         if updated.rows_affected() == 0 {
             return Err("セッションが削除されました".into());
         }
@@ -665,18 +719,20 @@ impl Provider {
 
     async fn title(&self, prompt: &str) -> Option<String> {
         let prompt: String = prompt.chars().take(2000).collect();
-        let generated = self
-            .generate(
-                vec![json!({ "role": "user", "content": prompt })],
-                "次の会話の短いタイトルを、本文と同じ言語で1行だけ返してください。",
-                None,
-                None,
-                None,
-                None,
-            )
-            .await
-            .ok()?;
-        let title: String = generated
+        let mut output = TurnOutput::default();
+        self.generate(
+            vec![json!({ "role": "user", "content": prompt })],
+            "次の会話の短いタイトルを、本文と同じ言語で1行だけ返してください。",
+            None,
+            None,
+            None,
+            None,
+            &mut output,
+        )
+        .await
+        .ok()?;
+        let title: String = output
+            .answer
             .trim()
             .lines()
             .next()?
