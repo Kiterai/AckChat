@@ -8,12 +8,15 @@ use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
     aead::{Aead, OsRng, rand_core::RngCore},
 };
+use futures_util::{StreamExt, TryStreamExt, stream};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Write},
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -105,8 +108,28 @@ pub async fn settings(State(app): State<App>) -> Result<Json<Value>> {
     )
     .fetch_all(&app.db)
     .await?;
+    let expired: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM connections WHERE models_expires_at IS NULL OR models_expires_at <= now()",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    stream::iter(expired)
+        .map(|id| {
+            let app = &app;
+            async move {
+                match refresh_models(app, id).await {
+                    Err(Error(StatusCode::BAD_GATEWAY, _)) => Ok(()),
+                    result => result,
+                }
+            }
+        })
+        .buffer_unordered(4)
+        .try_for_each(|()| async { Ok(()) })
+        .await?;
     let connections: Vec<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(c) - 'secret' - 'created_at' FROM connections c ORDER BY created_at, id",
+        "SELECT jsonb_build_object('id', id, 'kind', kind, 'base', base, 'models',
+            CASE WHEN models_expires_at > now() THEN models ELSE ARRAY[]::text[] END)
+         FROM connections ORDER BY created_at, id",
     )
     .fetch_all(&app.db)
     .await?;
@@ -163,9 +186,9 @@ pub async fn remove_agent(State(app): State<App>, Path(id): Path<Uuid>) -> Resul
 #[derive(Deserialize)]
 pub struct ConnectionInput {
     kind: String,
+    #[serde(default)]
     base: String,
     key: String,
-    models: Vec<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -183,6 +206,97 @@ impl Connection {
     }
 }
 
+#[derive(Deserialize)]
+struct ModelPage {
+    data: Vec<ListedModel>,
+    #[serde(default)]
+    has_more: bool,
+    last_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ListedModel {
+    id: String,
+}
+
+async fn fetch_models(app: &App, kind: &str, base: &str, key: &str) -> Result<Vec<String>> {
+    let failure = || {
+        Error(
+            StatusCode::BAD_GATEWAY,
+            "接続先からモデル一覧を取得できません",
+        )
+    };
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let endpoint = format!("{}/models", base.trim_end_matches('/'));
+        let mut models = Vec::new();
+        let mut seen_models = HashSet::new();
+        let mut seen_cursors = HashSet::new();
+        let mut request = app.http.get(&endpoint);
+        loop {
+            let page = if kind == "anthropic" {
+                request
+                    .header("x-api-key", key)
+                    .header("anthropic-version", "2023-06-01")
+            } else {
+                request.bearer_auth(key)
+            }
+            .send()
+            .await
+            .map_err(|_| failure())?;
+            if !page.status().is_success() {
+                return Err(failure());
+            }
+            let page: ModelPage = page.json().await.map_err(|_| failure())?;
+            for model in page.data {
+                if model.id.is_empty() || model.id.contains('\0') {
+                    return Err(failure());
+                }
+                if seen_models.insert(model.id.clone()) {
+                    models.push(model.id);
+                }
+            }
+            if kind != "anthropic" || !page.has_more {
+                return Ok(models);
+            }
+            let cursor = page
+                .last_id
+                .filter(|id| !id.is_empty() && seen_cursors.insert(id.clone()))
+                .ok_or_else(failure)?;
+            request = app.http.get(&endpoint).query(&[("after_id", cursor)]);
+        }
+    })
+    .await
+    .map_err(|_| failure())?
+}
+
+pub async fn refresh_models(app: &App, id: Uuid) -> Result<()> {
+    let mut tx = app.db.begin().await?;
+    // Expired rows are locked so concurrent requests share the same successful refresh.
+    let expired: Option<Connection> = sqlx::query_as(
+        "SELECT kind, base, secret, models FROM connections
+         WHERE id = $1 AND (models_expires_at IS NULL OR models_expires_at <= now())
+         FOR NO KEY UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(connection) = expired.filter(|connection| connection.allowed(app)) {
+        let key = unseal(app, &connection.secret)
+            .ok_or(Error(StatusCode::BAD_GATEWAY, "接続情報を復号できません"))?;
+        let models = fetch_models(app, &connection.kind, &connection.base, &key).await?;
+        sqlx::query(
+            "UPDATE connections SET models = $2, models_expires_at = clock_timestamp() + interval '1 hour'
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(models)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 pub async fn create_connection(
     State(app): State<App>,
     Json(input): Json<ConnectionInput>,
@@ -195,23 +309,13 @@ pub async fn create_connection(
             .to_string(),
         _ => return Err(Error::bad("接続の種類が無効です")),
     };
-    let mut models = Vec::new();
-    for model in &input.models {
-        let model = model.trim().to_owned();
-        if !model.is_empty() && !models.contains(&model) {
-            models.push(model);
-        }
+    if input.key.is_empty() || !input.key.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(Error::bad("APIキーを確認してください"));
     }
-    if models.is_empty()
-        || models.len() > 100
-        || models.iter().any(|model| model.len() > 200)
-        || input.key.is_empty()
-        || !input.key.bytes().all(|byte| byte.is_ascii_graphic())
-    {
-        return Err(Error::bad("APIキーとモデル ID を確認してください"));
-    }
+    let models = fetch_models(&app, &input.kind, &base, &input.key).await?;
     sqlx::query(
-        "INSERT INTO connections (id, kind, base, secret, models) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO connections (id, kind, base, secret, models, models_expires_at)
+         VALUES ($1, $2, $3, $4, $5, clock_timestamp() + interval '1 hour')",
     )
     .bind(Uuid::new_v4())
     .bind(input.kind)

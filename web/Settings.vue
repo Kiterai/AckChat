@@ -11,8 +11,8 @@ const error = ref('')
 const busy = ref(false)
 const agent = ref(blankAgent())
 const account = ref({ email: props.email, password: '', confirmation: '' })
-const compatibility = ref({ base: '', key: '', models: '' })
-const anthropic = ref({ base: '', key: '', models: '' })
+const compatibility = ref({ base: '', key: '' })
+const anthropic = ref({ key: '' })
 const mode = computed({
   get: () => agent.value.backend === 'api' ? 'api' : 'cli',
   set: value => { agent.value.backend = value === 'api' ? 'api' : 'codex' },
@@ -57,7 +57,7 @@ function removeAgent(item) {
 function saveConnection(kind, form) {
   action(async () => {
     await api('/connections', 'POST', {
-      kind, base: form.base, key: form.key.trim(), models: form.models.split(/[\s,]+/),
+      kind, base: form.base, key: form.key.trim(),
     })
     form.key = ''
     await props.reload()
@@ -128,16 +128,14 @@ function saveAccount() {
         <h4>OpenAI OAuth</h4>
         <button disabled>Sign in with ChatGPT</button>
         <h4>Anthropic</h4>
-        <form @submit.prevent="saveConnection('anthropic', anthropic)">
+        <form class="connection-inline" @submit.prevent="saveConnection('anthropic', anthropic)">
           <input v-model="anthropic.key" type="password" placeholder="APIキー" aria-label="Anthropic APIキー" required>
-          <input v-model="anthropic.models" placeholder="モデル ID（複数指定可）" aria-label="Anthropic モデル ID" required>
           <button :disabled="busy">+追加</button>
         </form>
         <h4>OpenAI互換API</h4>
         <form @submit.prevent="saveConnection('responses', compatibility)">
           <input v-model="compatibility.base" type="url" placeholder="base URL" aria-label="base URL" required>
           <input v-model="compatibility.key" type="password" placeholder="APIキー" aria-label="OpenAI互換APIキー" required>
-          <input v-model="compatibility.models" placeholder="モデル ID（複数指定可）" aria-label="OpenAI互換 モデル ID" required>
           <button :disabled="busy">+追加</button>
         </form>
       </template>

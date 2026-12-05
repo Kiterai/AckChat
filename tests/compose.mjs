@@ -12,6 +12,7 @@ const branchPrompt = '別の分岐'
 const summary = 'Compose での確認'
 const responseText = '途中の回答 完了'
 const requests = []
+let modelRequests = 0
 let cookie
 
 async function request(path, { method = 'GET', body, status = 200, writeHeader = true } = {}) {
@@ -58,6 +59,17 @@ async function login() {
 }
 
 async function mockResponses(request, response) {
+  if (request.url === '/v1/models') {
+    assert.equal(request.method, 'GET')
+    if (request.headers.authorization !== `Bearer ${apiKey}`) {
+      response.writeHead(401).end()
+      return
+    }
+    modelRequests++
+    response.writeHead(200, { 'Content-Type': 'application/json' })
+      .end(JSON.stringify({ data: [{ id: 'verification-model' }] }))
+    return
+  }
   assert.equal(request.method, 'POST')
   assert.equal(request.url, '/v1/responses')
   assert.equal(request.headers.authorization, `Bearer ${apiKey}`)
@@ -116,9 +128,13 @@ async function libraryWithSummary(id) {
 
 async function verifyChat() {
   assert.deepEqual(await request('/api/library'), [], 'run against an empty verification project')
+  const connection = { kind: 'responses', base: 'http://verify:8090/v1', key: apiKey }
   await request('/api/connections', {
-    method: 'POST', status: 201,
-    body: { kind: 'responses', base: 'http://verify:8090/v1', key: apiKey, models: ['verification-model'] },
+    method: 'POST', status: 502, body: { ...connection, key: 'invalid-key' },
+  })
+  assert.deepEqual((await request('/api/agents')).connections, [])
+  await request('/api/connections', {
+    method: 'POST', status: 201, body: connection,
   })
   await request('/api/agents', {
     method: 'POST', status: 201, body: { name: '応答時の定義', backend: 'api', system_prompt: 'Compose の検証' },
@@ -128,6 +144,7 @@ async function verifyChat() {
   assert.match(folder.name, /^新しいチャットフォルダ\d{8}$/)
   const settings = await request('/api/agents')
   assert.equal(settings.connections[0].secret, undefined)
+  assert.deepEqual(settings.connections[0].models, ['verification-model'])
   const first = await submit(settings, firstPrompt, null, null)
   assert.equal(requests.filter(body => !body.max_output_tokens).length, 1)
   await request('/api/order', {
@@ -154,6 +171,7 @@ async function verifyChat() {
   await request('/api/account', { method: 'PATCH', body: { email, password: `${password}-changed` } })
   await request('/api/logout', { method: 'POST' })
   await request('/api/library', { status: 401 })
+  assert.equal(modelRequests, 1, 'settings and chat reuse the cached list')
 }
 
 async function verifyPersistence() {
@@ -169,6 +187,7 @@ async function verifyPersistence() {
   assert.equal(settings.agents[0].name, '変更後の定義')
   assert.equal(settings.connections[0].models[0], 'verification-model')
   await submit(settings, '再起動後の確認', session.id, turns[1].id)
+  assert.equal(modelRequests, 0, 'the unexpired cache survives an app restart')
   await request(`/api/groups/${session.group_id}`, { method: 'DELETE', status: 204 })
   assert.equal((await request('/api/library'))[0].group_id, null)
   await request(`/api/sessions/${session.id}`, { method: 'DELETE', status: 204 })

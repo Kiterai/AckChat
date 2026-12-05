@@ -25,6 +25,7 @@ const ctrl = ref(false)
 const pending = ref(false)
 const agentId = ref('')
 const modelId = ref('')
+const loadingModels = ref(false)
 const effort = ref('default')
 const modal = ref('')
 const filter = ref('')
@@ -95,6 +96,20 @@ async function reloadLibrary() {
 
 async function reloadSettings() {
   settings.value = await api('/agents')
+}
+
+async function openModelPicker() {
+  filter.value = ''
+  modal.value = 'model'
+  if (loadingModels.value) return
+  loadingModels.value = true
+  try {
+    await reloadSettings()
+  } catch (failure) {
+    report(failure)
+  } finally {
+    loadingModels.value = false
+  }
 }
 
 async function initialize() {
@@ -497,7 +512,7 @@ onUnmounted(() => source?.close())
             @keydown.ctrl.enter.exact="!$event.isComposing && ($event.preventDefault(), send())"></textarea>
           <div class="compose-controls">
             <button type="button" :disabled="unavailable" @click="filter = ''; modal = 'agent'">{{ agent?.name ?? 'エージェント' }} <Icon name="down" /></button>
-            <button type="button" :disabled="unavailable" @click="filter = ''; modal = 'model'">{{ model?.name ?? 'モデル' }} <Icon name="down" /></button>
+            <button type="button" :disabled="running || pending || !agent" @click="openModelPicker">{{ model?.name ?? 'モデル' }} <Icon name="down" /></button>
             <details class="effort">
               <summary :aria-disabled="unavailable" @click="unavailable && $event.preventDefault()">{{ effort === 'default' ? 'Default' : effort }} <Icon name="down" /></summary>
               <div>
@@ -543,13 +558,16 @@ onUnmounted(() => source?.close())
       </dl>
       <template v-else>
         <label class="picker-search"><Icon name="search" /><input v-model="filter" autofocus placeholder="検索..." aria-label="絞り込み"></label>
-        <template v-if="!filter && recentChoices.length">
-          <h3>最近使用した{{ modal === 'agent' ? 'エージェント' : 'モデル' }}</h3>
-          <button v-for="item in recentChoices" :key="item.id" class="picker-item" @click="choose(item)">{{ item.name }} <small v-if="item.connection">{{ item.connection.base }}</small></button>
-          <hr>
+        <p v-if="modal === 'model' && loadingModels" class="muted" role="status">モデル一覧を取得中です。</p>
+        <template v-else>
+          <template v-if="!filter && recentChoices.length">
+            <h3>最近使用した{{ modal === 'agent' ? 'エージェント' : 'モデル' }}</h3>
+            <button v-for="item in recentChoices" :key="item.id" class="picker-item" @click="choose(item)">{{ item.name }} <small v-if="item.connection">{{ item.connection.base }}</small></button>
+            <hr>
+          </template>
+          <button v-for="item in shownChoices" :key="item.id" class="picker-item" @click="choose(item)">{{ item.name }} <small v-if="item.connection">{{ item.connection.base }}</small></button>
+          <p v-if="!shownChoices.length" class="muted">利用できる項目がありません。</p>
         </template>
-        <button v-for="item in shownChoices" :key="item.id" class="picker-item" @click="choose(item)">{{ item.name }} <small v-if="item.connection">{{ item.connection.base }}</small></button>
-        <p v-if="!shownChoices.length" class="muted">利用できる項目がありません。</p>
       </template>
     </Modal>
   </div>

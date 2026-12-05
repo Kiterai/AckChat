@@ -60,6 +60,7 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
             "入力内容と過去のセッションへのアクセス設定を確認してください",
         ));
     }
+    let refresh = config::refresh_models(&app, input.connection_id).await;
     let mut tx = app.db.begin().await?;
     library::lock(&mut tx).await?;
     if let Some(session_id) =
@@ -72,18 +73,22 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
             json!({ "session_id": session_id, "turn_id": input.id }),
         ));
     }
+    refresh?;
     let agent: Agent =
         sqlx::query_as("SELECT name, backend, system_prompt FROM agents WHERE id = $1")
             .bind(input.agent_id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(Error::missing)?;
-    let connection: Connection =
-        sqlx::query_as("SELECT kind, base, secret, models FROM connections WHERE id = $1")
-            .bind(input.connection_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(Error::missing)?;
+    let connection: Connection = sqlx::query_as(
+        "SELECT kind, base, secret,
+                CASE WHEN models_expires_at > now() THEN models ELSE ARRAY[]::text[] END AS models
+             FROM connections WHERE id = $1",
+    )
+    .bind(input.connection_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(Error::missing)?;
     if agent.backend != "api"
         || !connection.allowed(&app)
         || !connection.models.contains(&input.model)
