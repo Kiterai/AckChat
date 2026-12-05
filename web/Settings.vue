@@ -141,8 +141,8 @@ function saveAccount() {
                 </select>
               </div>
             </div>
-            <label><span>現在時刻の取得</span><input v-model="agent.time_info" type="checkbox" role="switch"></label>
-            <label><span>モデル情報の取得</span><input v-model="agent.model_info" type="checkbox" role="switch"></label>
+            <label class="switch-row"><span>現在時刻の取得</span><input v-model="agent.time_info" type="checkbox" role="switch"></label>
+            <label class="switch-row"><span>モデル情報の取得</span><input v-model="agent.model_info" type="checkbox" role="switch"></label>
           </template>
           <div class="settings-actions">
             <button :disabled="busy">{{ agent.id ? '適用' : '+追加' }}</button>

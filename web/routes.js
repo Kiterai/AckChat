@@ -2,7 +2,7 @@ export const settingsSections = {
   agents: 'エージェント定義',
   'model-provider': 'モデル接続設定',
   'cli-agents': 'エージェント接続設定',
-  account: 'ユーザ設定',
+  account: 'アカウント',
 }
 
 const uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'

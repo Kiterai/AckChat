@@ -238,12 +238,18 @@ dialog::backdrop { background: rgb(0 0 0 / .38); }
 .web-search-setting label { white-space: nowrap; }
 .web-search-controls, .web-search-controls select { min-width: 0; }
 .web-search-controls select:disabled { opacity: .55; }
+.list-form > .switch-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
 @container (min-width: 29rem) {
-  .list-form > label:not(.multiline) {
+  .list-form > label:not(.multiline), .list-form > .web-search-setting {
+    display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
     align-items: center;
     gap: 1rem;
   }
+  .list-form > label:not(.multiline) > :last-child, .web-search-controls { justify-self: center; }
 }
 .settings td { padding: .2rem; overflow-wrap: anywhere; }
 .connections { padding: 0; margin-bottom: 1rem; }
