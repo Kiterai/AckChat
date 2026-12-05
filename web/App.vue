@@ -61,7 +61,9 @@ const librarySections = computed(() => items.value.filter(item => !item.group_id
   children: item.is_group ? items.value.filter(child => child.group_id === item.id) : [],
 })))
 const apiAgents = computed(() => settings.value.agents.filter(agent => agent.backend === 'api'))
-const agent = computed(() => apiAgents.value.find(item => item.id === agentId.value) ?? apiAgents.value[0])
+const recentAgents = computed(() => recentItems(apiAgents.value, settings.value.recent.map(row => row.agent_id)))
+const agent = computed(() => apiAgents.value.find(item => item.id === agentId.value)
+  ?? recentAgents.value[0] ?? apiAgents.value[0])
 const modelConnections = computed(() => settings.value.connections.map(connection => ({
   id: connection.id,
   name: modelConnectionName(connection),
@@ -73,20 +75,18 @@ const modelConnections = computed(() => settings.value.connections.map(connectio
   })),
 })))
 const models = computed(() => modelConnections.value.flatMap(connection => connection.models))
-const model = computed(() => models.value.find(item => item.id === modelId.value) ?? models.value[0])
+const recentModels = computed(() => recentItems(models.value, settings.value.recent
+  .filter(row => row.agent_id === agent.value?.id)
+  .map(row => `${row.connection_id}:${row.model}`)))
+const model = computed(() => models.value.find(item => item.id === modelId.value)
+  ?? recentModels.value[0] ?? models.value[0])
 const efforts = computed(() => {
   const current = model.value
   const catalog = current?.connection.model_efforts ?? {}
   const options = current && Object.hasOwn(catalog, current.modelId) ? catalog[current.modelId].options : []
   return ['default', ...options.filter(option => option !== 'none')]
 })
-const choices = computed(() => modal.value === 'agent' ? apiAgents.value : models.value)
-const recentChoices = computed(() => {
-  const ids = settings.value.recent
-    .filter(row => modal.value === 'agent' || row.agent_id === agent.value?.id)
-    .map(row => modal.value === 'agent' ? row.agent_id : `${row.connection_id}:${row.model}`)
-  return [...new Set(ids)].map(id => choices.value.find(item => item.id === id)).filter(Boolean).slice(0, 5)
-})
+const recentChoices = computed(() => modal.value === 'agent' ? recentAgents.value : recentModels.value)
 const shownAgents = computed(() => apiAgents.value.filter(item => item.name.includes(filter.value))
   .sort((a, b) => a.name.localeCompare(b.name)))
 const shownModelConnections = computed(() => modelConnections.value.map(connection => ({
@@ -113,6 +113,11 @@ watch(items, (list, _, cleanup) => {
 function report(failure) {
   if (failure.status === 401) clearAccount()
   error.value = failure.message
+}
+
+function recentItems(items, ids) {
+  const byId = new Map(items.map(item => [item.id, item]))
+  return [...new Set(ids)].map(id => byId.get(id)).filter(Boolean).slice(0, 5)
 }
 
 async function reloadLibrary() {
@@ -178,9 +183,6 @@ function clearAccount() {
   modal.value = ''
   settings.value = { agents: [], connections: [], recent: [] }
   items.value = []
-  agentId.value = ''
-  modelId.value = ''
-  effort.value = 'default'
 }
 
 function resetChat() {
@@ -193,6 +195,9 @@ function resetChat() {
   branch.value = null
   expanded.value = null
   draft.value = ''
+  agentId.value = ''
+  modelId.value = ''
+  effort.value = 'default'
   error.value = ''
   retry = null
   left.value = false
@@ -279,7 +284,7 @@ async function send() {
     retry = null
     if (draft.value === message.prompt) draft.value = ''
     await openSession(result.session_id, result.turn_id)
-    await reloadLibrary()
+    await Promise.all([reloadLibrary(), running.value ? null : reloadSettings()])
   } catch (failure) {
     if (selection === request) report(failure)
   } finally {
