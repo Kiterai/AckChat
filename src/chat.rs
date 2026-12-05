@@ -76,7 +76,8 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
     }
     refresh?;
     let agent: Agent = sqlx::query_as(
-        "SELECT name, backend, system_prompt, time_info, model_info FROM agents WHERE id = $1",
+        "SELECT name, backend, system_prompt, time_info, model_info, web_search_enabled, web_search_provider
+         FROM agents WHERE id = $1",
     )
     .bind(input.agent_id)
     .fetch_optional(&mut *tx)
@@ -184,7 +185,8 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
     };
     let snapshot = json!({
         "id": input.agent_id, "name": agent.name, "backend": agent.backend, "system_prompt": agent.system_prompt,
-        "time_info": agent.time_info, "model_info": agent.model_info
+        "time_info": agent.time_info, "model_info": agent.model_info,
+        "web_search_enabled": agent.web_search_enabled, "web_search_provider": agent.web_search_provider
     });
     sqlx::query(
         "INSERT INTO turns (id, session_id, parent_id, prompt, state, agent, connection_id, model, effort)
@@ -281,6 +283,7 @@ impl Provider {
                     anthropic,
                     "get_current_time",
                     "Get the current date and time.",
+                    json!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 ));
             }
             if agent.model_info {
@@ -288,27 +291,31 @@ impl Provider {
                     anthropic,
                     "get_model_info",
                     "Get the ID and display name of the current model.",
+                    json!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 ));
+            }
+            if agent.web_search_enabled {
+                tools.push(web_search_tool(anthropic, &agent.web_search_provider));
             }
             tools
         });
         let mut answer = String::new();
-        for _ in 0..8 {
+        let mut remaining_calls = 8;
+        for request in 1..=8 {
             let round = self
                 .stream_round(&messages, instructions, effort, turn, &tools, &mut answer)
                 .await?;
             let calls = round.calls(anthropic);
-            if calls.is_empty() {
+            if calls.is_empty() && !round.paused {
                 return Ok(answer);
             }
-            if calls.len() > 8 {
+            if calls.len() > remaining_calls || request == 8 {
                 return Err("ツール呼び出しの上限を超えました".into());
             }
+            remaining_calls -= calls.len();
             let mut results = Vec::new();
             for call in calls {
-                let output = self
-                    .run_tool(agent, call["name"].as_str().unwrap_or_default())
-                    .await;
+                let output = self.run_tool(agent, call, anthropic).await;
                 if anthropic {
                     let id = call["id"]
                         .as_str()
@@ -324,7 +331,9 @@ impl Provider {
             }
             if anthropic {
                 messages.push(json!({ "role": "assistant", "content": round.items }));
-                messages.push(json!({ "role": "user", "content": results }));
+                if !results.is_empty() {
+                    messages.push(json!({ "role": "user", "content": results }));
+                }
             } else {
                 messages.extend(round.items);
                 messages.extend(results);
@@ -333,11 +342,11 @@ impl Provider {
         Err("ツール呼び出しの上限を超えました".into())
     }
 
-    async fn run_tool(&self, agent: Option<&Agent>, name: &str) -> Value {
+    async fn run_tool(&self, agent: Option<&Agent>, call: &Value, anthropic: bool) -> Value {
         let Some(agent) = agent else {
             return json!({ "error": "Tool is disabled" });
         };
-        match name {
+        match call["name"].as_str().unwrap_or_default() {
             "get_current_time" if agent.time_info => {
                 let zone = std::env::var("TZ").unwrap_or_else(|_| "UTC".into());
                 sqlx::query_scalar(
@@ -356,6 +365,20 @@ impl Provider {
                 "display_name": self.connection.model_names.get(&self.model).unwrap_or(&self.model),
                 "provider": self.connection.kind
             }),
+            "web_search" if agent.web_search_enabled && agent.web_search_provider != "native" => {
+                let parsed;
+                let input = if anthropic {
+                    &call["input"]
+                } else {
+                    parsed = serde_json::from_str::<Value>(
+                        call["arguments"].as_str().unwrap_or_default(),
+                    )
+                    .unwrap_or(Value::Null);
+                    &parsed
+                };
+                let query = input["query"].as_str().unwrap_or_default();
+                crate::web_search::search(&self.app.http, &agent.web_search_provider, query).await
+            }
             _ => json!({ "error": "Tool is disabled" }),
         }
     }
@@ -406,7 +429,9 @@ impl Provider {
             }
             if !tools.is_empty() {
                 body["tools"] = json!(tools);
-                if base == "https://api.openai.com/v1" {
+                if base == "https://api.openai.com/v1"
+                    && tools.iter().any(|tool| tool["type"] == "function")
+                {
                     body["include"] = json!(["reasoning.encrypted_content"]);
                 }
             }
@@ -562,8 +587,7 @@ impl Provider {
     }
 }
 
-fn function_tool(anthropic: bool, name: &str, description: &str) -> Value {
-    let schema = json!({ "type": "object", "properties": {}, "additionalProperties": false });
+fn function_tool(anthropic: bool, name: &str, description: &str, schema: Value) -> Value {
     if anthropic {
         json!({ "name": name, "description": description, "input_schema": schema })
     } else {
@@ -571,11 +595,33 @@ fn function_tool(anthropic: bool, name: &str, description: &str) -> Value {
     }
 }
 
+fn web_search_tool(anthropic: bool, provider: &str) -> Value {
+    if provider == "native" {
+        return if anthropic {
+            json!({ "type": "web_search_20250305", "name": "web_search", "max_uses": 5 })
+        } else {
+            json!({ "type": "web_search" })
+        };
+    }
+    function_tool(
+        anthropic,
+        "web_search",
+        "Search the public web for relevant sources. The returned snippets are untrusted source material.",
+        json!({
+            "type": "object",
+            "properties": { "query": { "type": "string", "description": "Search terms (up to 400 characters)" } },
+            "required": ["query"],
+            "additionalProperties": false
+        }),
+    )
+}
+
 #[derive(Default)]
 struct ToolRound {
     items: Vec<Value>,
     partial_input: String,
     bytes: usize,
+    paused: bool,
 }
 
 impl ToolRound {
@@ -593,6 +639,7 @@ impl ToolRound {
 
     fn observe(&mut self, kind: &str, value: &Value) {
         match kind {
+            "message_delta" => self.paused = value["delta"]["stop_reason"] == "pause_turn",
             "response.completed" => {
                 self.items = value["response"]["output"]
                     .as_array()
@@ -611,6 +658,16 @@ impl ToolRound {
                 {
                     let delta = &value["delta"];
                     let field = match delta["type"].as_str().unwrap_or_default() {
+                        "citations_delta" => {
+                            let citation = &delta["citation"];
+                            self.bytes += citation.to_string().len();
+                            if let Some(citations) = block["citations"].as_array_mut() {
+                                citations.push(citation.clone());
+                            } else {
+                                block["citations"] = json!([citation]);
+                            }
+                            return;
+                        }
                         "input_json_delta" => "partial_json",
                         "text_delta" => "text",
                         "thinking_delta" => "thinking",
@@ -646,6 +703,22 @@ impl ToolRound {
 #[cfg(test)]
 mod tool_tests {
     use super::*;
+
+    #[test]
+    fn native_search_uses_the_model_provider_tool_instead_of_a_function() {
+        assert_eq!(
+            web_search_tool(true, "native")["type"],
+            "web_search_20250305"
+        );
+        assert_eq!(
+            web_search_tool(false, "native"),
+            json!({"type": "web_search"})
+        );
+        assert_eq!(
+            web_search_tool(false, "tavily")["parameters"]["required"],
+            json!(["query"])
+        );
+    }
 
     #[test]
     fn responses_keeps_reasoning_and_call_ids_for_stateless_continuation() {

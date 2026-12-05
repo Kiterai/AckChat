@@ -4,6 +4,7 @@ mod config;
 mod diagrams;
 mod library;
 mod search;
+mod web_search;
 
 use axum::{
     Json, Router,

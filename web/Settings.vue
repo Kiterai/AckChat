@@ -6,6 +6,7 @@ const props = defineProps({ email: String, agents: Array, connections: Array, re
 const emit = defineEmits(['account', 'logout'])
 const tabs = ['エージェント定義', 'モデル接続設定', 'エージェント接続設定', 'ユーザ設定']
 const backends = { codex: 'Codex CLI', claude: 'Claude Code CLI', gemini: 'Gemini CLI', opencode: 'OpenCode CLI' }
+const searchProviders = { tavily: 'Tavily', exa: 'Exa', firecrawl: 'FireCrawl', brave: 'Brave Search', native: 'モデル組み込み' }
 const tab = ref(0)
 const error = ref('')
 const busy = ref(false)
@@ -20,7 +21,10 @@ const mode = computed({
 
 function openAgent(item) {
   error.value = ''
-  agent.value = { id: null, name: '', backend: 'api', system_prompt: '', time_info: false, model_info: false, ...item }
+  agent.value = {
+    id: null, name: '', backend: 'api', system_prompt: '', time_info: false, model_info: false,
+    web_search_enabled: false, web_search_provider: 'tavily', ...item,
+  }
 }
 
 function cancelAgent() {
@@ -42,10 +46,10 @@ async function action(operation) {
 
 function saveAgent() {
   action(async () => {
-    const { id, name, backend, system_prompt, time_info, model_info } = agent.value
+    const { id, name, backend, system_prompt, time_info, model_info, web_search_enabled, web_search_provider } = agent.value
     await api(id ? `/agents/${id}` : '/agents', id ? 'PATCH' : 'POST', {
       name, backend, system_prompt: backend === 'api' ? system_prompt : '',
-      time_info, model_info,
+      time_info, model_info, web_search_enabled, web_search_provider,
     })
     agent.value = null
     await props.reload()
@@ -128,6 +132,12 @@ function saveAccount() {
           </label>
           <template v-else>
             <label class="multiline"><span>システムプロンプト</span><textarea v-model="agent.system_prompt" rows="4"></textarea></label>
+            <div class="web-search-setting">
+              <label><span>Web検索</span><input v-model="agent.web_search_enabled" type="checkbox" role="switch"></label>
+              <select v-model="agent.web_search_provider" :disabled="!agent.web_search_enabled" aria-label="Web検索の提供元">
+                <option v-for="(name, id) in searchProviders" :key="id" :value="id">{{ name }}</option>
+              </select>
+            </div>
             <label><span>現在時刻の取得</span><input v-model="agent.time_info" type="checkbox" role="switch"></label>
             <label><span>モデル情報の取得</span><input v-model="agent.model_info" type="checkbox" role="switch"></label>
           </template>

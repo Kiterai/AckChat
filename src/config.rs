@@ -90,6 +90,14 @@ pub struct Agent {
     pub time_info: bool,
     #[serde(default)]
     pub model_info: bool,
+    #[serde(default)]
+    pub web_search_enabled: bool,
+    #[serde(default = "default_web_search_provider")]
+    pub web_search_provider: String,
+}
+
+fn default_web_search_provider() -> String {
+    "tavily".into()
 }
 
 impl Agent {
@@ -102,6 +110,12 @@ impl Agent {
             )
         {
             return Err(Error::bad("エージェント名とバックエンドを確認してください"));
+        }
+        if !matches!(
+            self.web_search_provider.as_str(),
+            "tavily" | "exa" | "firecrawl" | "brave" | "native"
+        ) {
+            return Err(Error::bad("Web検索の提供元を確認してください"));
         }
         Ok(())
     }
@@ -152,8 +166,9 @@ pub async fn settings(State(app): State<App>) -> Result<Json<Value>> {
 pub async fn create_agent(State(app): State<App>, Json(agent): Json<Agent>) -> Result<StatusCode> {
     agent.validate()?;
     sqlx::query(
-        "INSERT INTO agents (id, name, backend, system_prompt, time_info, model_info)
-                 VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO agents (id, name, backend, system_prompt, time_info, model_info,
+                             web_search_enabled, web_search_provider)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(Uuid::new_v4())
     .bind(agent.name.trim())
@@ -161,6 +176,8 @@ pub async fn create_agent(State(app): State<App>, Json(agent): Json<Agent>) -> R
     .bind(agent.system_prompt)
     .bind(agent.backend == "api" && agent.time_info)
     .bind(agent.backend == "api" && agent.model_info)
+    .bind(agent.backend == "api" && agent.web_search_enabled)
+    .bind(agent.web_search_provider)
     .execute(&app.db)
     .await?;
     Ok(StatusCode::CREATED)
@@ -174,7 +191,8 @@ pub async fn update_agent(
     agent.validate()?;
     if sqlx::query(
         "UPDATE agents SET name = $2, backend = $3, system_prompt = $4,
-                                   time_info = $5, model_info = $6 WHERE id = $1",
+                           time_info = $5, model_info = $6,
+                           web_search_enabled = $7, web_search_provider = $8 WHERE id = $1",
     )
     .bind(id)
     .bind(agent.name.trim())
@@ -182,6 +200,8 @@ pub async fn update_agent(
     .bind(agent.system_prompt)
     .bind(agent.backend == "api" && agent.time_info)
     .bind(agent.backend == "api" && agent.model_info)
+    .bind(agent.backend == "api" && agent.web_search_enabled)
+    .bind(agent.web_search_provider)
     .execute(&app.db)
     .await?
     .rows_affected()
