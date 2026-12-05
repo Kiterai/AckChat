@@ -64,8 +64,15 @@ function saveConnection(kind, form) {
   })
 }
 
+function connectionName(item) {
+  if (item.kind === 'openai_oauth') return 'OpenAI (OAuth)'
+  if (item.kind === 'anthropic') return 'Anthropic (API Key)'
+  if (item.base === 'https://api.openai.com/v1') return 'OpenAI (API Key)'
+  return `OpenAI API互換 (${item.base})`
+}
+
 function removeConnection(item) {
-  if (!confirm(`${item.base} の接続を削除しますか？`)) return
+  if (!confirm(`${connectionName(item)} の接続を削除しますか？`)) return
   action(async () => {
     await api(`/connections/${item.id}`, 'DELETE')
     await props.reload()
@@ -118,12 +125,14 @@ function saveAccount() {
       </template>
       <template v-else-if="tab === 1">
         <h3>接続済み</h3>
-        <ul class="connections">
+        <p v-if="!connections.length" class="muted">登録されているモデルプロバイダはありません</p>
+        <ul v-else class="connections">
           <li v-for="item in connections" :key="item.id">
-            <span>{{ item.base }}<br><small>{{ item.models.join(', ') }}</small></span>
+            <span>{{ connectionName(item) }}</span>
             <button :disabled="busy" @click="removeConnection(item)">削除</button>
           </li>
         </ul>
+        <hr>
         <h3>接続の追加</h3>
         <h4>OpenAI OAuth</h4>
         <button disabled>Sign in with ChatGPT</button>
@@ -151,8 +160,11 @@ function saveAccount() {
         <label>メールアドレス <input v-model="account.email" type="email" required></label>
         <label>パスワード <input v-model="account.password" type="password" minlength="8" autocomplete="new-password"></label>
         <label>パスワード(確認) <input v-model="account.confirmation" type="password" autocomplete="new-password"></label>
-        <button :disabled="busy">適用</button>
-        <button type="button" :disabled="busy" @click="action(async () => { await api('/logout', 'POST'); emit('logout') })">ログアウト</button>
+        <hr>
+        <div class="account-actions">
+          <button :disabled="busy">適用</button>
+          <button class="logout" type="button" :disabled="busy" @click="action(async () => { await api('/logout', 'POST'); emit('logout') })">ログアウト</button>
+        </div>
       </form>
     </section>
   </div>
