@@ -159,13 +159,18 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/login", post(auth::login))
         .layer(DefaultBodyLimit::max(512 * 1024))
         .layer(middleware::from_fn(same_origin));
+    let web_root = std::env::var("WEB_ROOT").unwrap_or_else(|_| "web/dist".into());
+    let index = ServeFile::new(std::path::Path::new(&web_root).join("index.html"));
     let router = Router::new()
         .nest("/api", api)
-        .fallback_service({
-            let web_root = std::env::var("WEB_ROOT").unwrap_or_else(|_| "web/dist".into());
-            let index = std::path::Path::new(&web_root).join("index.html");
-            ServeDir::new(web_root).not_found_service(ServeFile::new(index))
-        })
+        .route_service("/chat/{id}", index.clone())
+        .route_service("/chat/{id}/{message}", index.clone())
+        .route_service("/settings", index.clone())
+        .route_service("/settings/agents", index.clone())
+        .route_service("/settings/model-provider", index.clone())
+        .route_service("/settings/cli-agents", index.clone())
+        .route_service("/settings/account", index.clone())
+        .fallback_service(ServeDir::new(web_root).not_found_service(index))
         .with_state(app);
     let address = std::env::var("LISTEN_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(address).await?;

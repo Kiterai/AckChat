@@ -6,6 +6,7 @@ import MessageMarkdown from './MessageMarkdown.vue'
 import Modal from './Modal.vue'
 import Search from './Search.vue'
 import Settings from './Settings.vue'
+import { chatUrl, readChatRoute, settingsSections } from './routes'
 import { answerParts, indexThread, latestLeaf, threadPath } from './thread'
 
 const email = ref('')
@@ -34,6 +35,7 @@ const access = ref('none')
 const effortMenu = ref(null)
 const accessNames = { none: 'なし', group: 'セッショングループ内', all: '全て' }
 const modal = ref('')
+const settingsSection = ref('agents')
 const filter = ref('')
 const detail = ref(null)
 const context = ref(null)
@@ -53,6 +55,7 @@ let selection = 0
 let retry
 let touch
 let libraryRevision = 0
+let chatLocation
 
 const tree = computed(() => indexThread(turns.value))
 const path = computed(() => threadPath(tree.value, leaf.value))
@@ -162,6 +165,8 @@ async function initialize() {
     const account = await api('/account')
     email.value = account.email
     await Promise.all([reloadLibrary(), reloadSettings()])
+    ready.value = true
+    await syncRoute()
   } catch (failure) {
     if (failure.status !== 401) report(failure)
   } finally {
@@ -177,6 +182,7 @@ async function login() {
     email.value = account.email
     credentials.value.password = ''
     await Promise.all([reloadLibrary(), reloadSettings()])
+    await syncRoute()
   } catch (failure) {
     report(failure)
   } finally {
@@ -186,6 +192,7 @@ async function login() {
 
 function clearAccount() {
   resetChat()
+  chatLocation = undefined
   libraryRevision++
   email.value = ''
   modal.value = ''
@@ -216,7 +223,7 @@ function selectDraftGroup(item) {
     if (!collapsedGroups.value.delete(item.id)) collapsedGroups.value.add(item.id)
     return
   }
-  if (session.value) resetChat()
+  if (chatLocation !== '/') newChat()
   draftGroupId.value = item.id
   left.value = false
 }
@@ -227,6 +234,61 @@ async function scrollTo(id, role = 'user') {
     document.getElementById(`${role}-${id}`)?.scrollIntoView({ block: 'start' })
   } else if (historyElement.value) {
     historyElement.value.scrollTop = historyElement.value.scrollHeight
+  }
+}
+
+function setAddress(address, state = null, replace = false) {
+  if (replace) history.replaceState(state, '', address)
+  else if (`${location.pathname}${location.hash}` !== address) history.pushState(state, '', address)
+}
+
+function newChat(replace = false) {
+  setAddress('/', null, replace)
+  chatLocation = '/'
+  modal.value = ''
+  resetChat()
+}
+
+function navigateChat(id, target, role) {
+  chatLocation = chatUrl(id, target, role)
+  setAddress(chatLocation)
+  modal.value = ''
+  return openSession(id, target, role)
+}
+
+async function syncRoute() {
+  if (!email.value) return
+  const section = location.pathname.startsWith('/settings/') ? location.pathname.slice('/settings/'.length) : ''
+  const showSettings = location.pathname === '/settings' || Object.hasOwn(settingsSections, section)
+  const address = showSettings ? history.state?.chatLocation ?? '/' : `${location.pathname}${location.hash}`
+  modal.value = showSettings ? 'settings' : ''
+  if (showSettings) settingsSection.value = section || 'agents'
+  if (address === chatLocation) return
+  chatLocation = address
+  const route = readChatRoute(address)
+  if (route) await openSession(route.id, route.target, route.role)
+  else resetChat()
+}
+
+function openSettings() {
+  setAddress('/settings', { chatLocation: chatLocation ?? '/' })
+  syncRoute()
+}
+
+function changeSettings(section) {
+  setAddress(`/settings/${section}`, history.state, true)
+  settingsSection.value = section
+}
+
+function closeModal() {
+  if (modal.value !== 'settings') {
+    modal.value = ''
+  } else if (history.state?.chatLocation) {
+    modal.value = ''
+    history.back()
+  } else {
+    setAddress('/', null, true)
+    syncRoute()
   }
 }
 
@@ -242,18 +304,25 @@ async function openSession(id, target, role) {
     }
     session.value = id
     draftGroupId.value = null
+    error.value = ''
     turns.value = data.turns
     branch.value = null
     expanded.value = null
-    leaf.value = latestLeaf(tree.value, target ?? null)
+    const foundTarget = tree.value.byId.has(target) ? target : null
+    leaf.value = latestLeaf(tree.value, foundTarget)
     applyTurnSettings(tree.value.byId.get(leaf.value))
     left.value = false
-    modal.value = ''
     const active = turns.value.find(turn => turn.state === 'running')
     if (active) follow(active.id, request)
-    await scrollTo(role ? target : null, role)
+    await scrollTo(role ? foundTarget : null, role)
+    if (request === selection && target && !foundTarget) report(new Error('メッセージが見つかりません'))
   } catch (failure) {
-    if (request === selection) report(failure)
+    if (request === selection) {
+      const active = turns.value.find(turn => turn.state === 'running')
+      if (active) follow(active.id, request)
+      chatLocation = undefined
+      report(failure)
+    }
   }
 }
 
@@ -297,7 +366,7 @@ async function send() {
     if (selection !== request) return
     retry = null
     if (draft.value === message.prompt) draft.value = ''
-    await openSession(result.session_id, result.turn_id)
+    await navigateChat(result.session_id, result.turn_id)
     await Promise.all([reloadLibrary(), running.value ? null : reloadSettings()])
   } catch (failure) {
     if (selection === request) report(failure)
@@ -330,6 +399,12 @@ function selectTurn(turn, longest = false) {
   branch.value = null
   expanded.value = null
   applyTurnSettings(tree.value.byId.get(target))
+  linkTurn(turn, target)
+}
+
+function linkTurn(turn, addressTurn = turn.id) {
+  chatLocation = chatUrl(session.value, addressTurn)
+  setAddress(chatLocation)
   scrollTo(turn.id)
 }
 
@@ -412,7 +487,7 @@ async function removeItem(item) {
   const note = item.is_group ? '中のチャットはフォルダの外に移動します。' : 'すべての分岐が削除されます。'
   if (!confirm(`「${item.name}」を削除しますか？ ${note}`)) return
   if (await libraryAction(itemPath(item), 'DELETE')) {
-    if (item.id === session.value) resetChat()
+    if (item.id === session.value) newChat(true)
     if (item.id === draftGroupId.value) draftGroupId.value = null
     collapsedGroups.value.delete(item.id)
   }
@@ -543,8 +618,14 @@ function resize(event, side) {
   handle.onlostpointercapture = () => { handle.onpointermove = null }
 }
 
-onMounted(initialize)
-onUnmounted(() => source?.close())
+onMounted(() => {
+  window.addEventListener('popstate', syncRoute)
+  initialize()
+})
+onUnmounted(() => {
+  window.removeEventListener('popstate', syncRoute)
+  source?.close()
+})
 </script>
 
 <template>
@@ -569,7 +650,7 @@ onUnmounted(() => source?.close())
       <header>
         <div class="bar"><h1>AckChat</h1><button class="icon-button" :aria-label="dark ? 'ライトモード' : 'ダークモード'" @click="dark = !dark"><Icon :name="dark ? 'sun' : 'moon'" /></button></div>
         <hr>
-        <button class="nav-button" @click="resetChat"><Icon name="edit" /> 新規チャット</button>
+        <button class="nav-button" @click="newChat()"><Icon name="edit" /> 新規チャット</button>
         <button class="nav-button" @click="libraryAction('/groups', 'POST')"><Icon name="folder" /> 新規チャットフォルダ</button>
         <button class="nav-button" @click="modal = 'search'"><Icon name="search" /> 検索</button>
         <hr>
@@ -587,7 +668,7 @@ onUnmounted(() => source?.close())
              <button v-else-if="item.is_group" class="library-name" :disabled="pending"
                :aria-pressed="draftGroupId === item.id" :aria-expanded="!collapsedGroups.has(item.id)"
                @click="selectDraftGroup(item)"><Icon :name="collapsedGroups.has(item.id) ? 'folder' : 'folder-open'" /><span>{{ item.name }}</span></button>
-            <button v-else class="library-name" @click="openSession(item.id)"><span>{{ item.name }}</span></button>
+             <button v-else class="library-name" @click="navigateChat(item.id)"><span>{{ item.name }}</span></button>
              <button v-if="rename?.id !== item.id" class="touch-handle" :aria-label="`${item.name} をドラッグして移動`"
                draggable="false" @pointerdown.stop="touchDragStart($event, item)" @pointermove="touchDragMove"
                @pointerup="touchDragEnd" @lostpointercapture="clearTouchDrag">⠿</button>
@@ -602,7 +683,7 @@ onUnmounted(() => source?.close())
         </template>
         <div class="drop-end" :class="{ 'drop-target': touchTarget === 'end' }" @dragover.prevent @drop.stop.prevent="drop(null)"></div>
       </nav>
-      <footer class="bar"><span class="email" :title="email">{{ email }}</span><button class="icon-button" aria-label="設定" @click="modal = 'settings'"><Icon name="settings" /></button></footer>
+      <footer class="bar"><span class="email" :title="email">{{ email }}</span><button class="icon-button" aria-label="設定" @click="openSettings"><Icon name="settings" /></button></footer>
     </aside>
 
     <main class="chat">
@@ -685,7 +766,7 @@ onUnmounted(() => source?.close())
       <nav class="tree-list" aria-label="分岐">
         <template v-for="turn in path" :key="turn.id">
           <div class="tree-row">
-            <button class="tree-text" :title="turn.prompt" @click="scrollTo(turn.id)">{{ turn.prompt }}</button>
+            <button class="tree-text" :title="turn.prompt" @click="linkTurn(turn)">{{ turn.prompt }}</button>
             <button v-if="versions(turn).length > 1" class="tree-count" :aria-expanded="expanded === turn.id"
               @click="expanded = expanded === turn.id ? null : turn.id">+他{{ versions(turn).length - 1 }}件の分岐</button>
           </div>
@@ -702,10 +783,10 @@ onUnmounted(() => source?.close())
       <button @click="beginRename(context.item)">名前を変更</button><button @click="removeItem(context.item)">削除</button>
     </div>
     <Modal v-if="modal" :key="modal" :title="{ settings: '設定', search: '検索', detail: '応答の詳細', agent: 'エージェントを選択', model: 'モデルを選択' }[modal]"
-      @close="modal = ''">
+      @close="closeModal">
       <Settings v-if="modal === 'settings'" :email="email" :agents="settings.agents" :connections="settings.connections"
-        :reload="reloadSettings" @account="email = $event" @logout="clearAccount" />
-      <Search v-else-if="modal === 'search'" @select="openSession($event.session_id, $event.id, $event.role)" />
+        :section="settingsSection" :reload="reloadSettings" @section="changeSettings" @account="email = $event" @logout="clearAccount" />
+      <Search v-else-if="modal === 'search'" @select="navigateChat($event.session_id, $event.id, $event.role)" />
       <template v-else-if="modal === 'detail'">
         <dl>
           <dt>エージェント応答日時</dt>

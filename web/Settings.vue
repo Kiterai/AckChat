@@ -1,13 +1,12 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api } from './api'
+import { settingsSections } from './routes'
 
-const props = defineProps({ email: String, agents: Array, connections: Array, reload: Function })
-const emit = defineEmits(['account', 'logout'])
-const tabs = ['エージェント定義', 'モデル接続設定', 'エージェント接続設定', 'ユーザ設定']
+const props = defineProps({ email: String, agents: Array, connections: Array, section: String, reload: Function })
+const emit = defineEmits(['account', 'logout', 'section'])
 const backends = { codex: 'Codex CLI', claude: 'Claude Code CLI', gemini: 'Gemini CLI', opencode: 'OpenCode CLI' }
 const searchProviders = { tavily: 'Tavily', exa: 'Exa', firecrawl: 'FireCrawl', brave: 'Brave Search', native: 'モデル組み込み' }
-const tab = ref(0)
 const error = ref('')
 const busy = ref(false)
 const agent = ref(null)
@@ -18,6 +17,7 @@ const mode = computed({
   get: () => agent.value?.backend === 'api' ? 'api' : 'cli',
   set: value => { agent.value.backend = value === 'api' ? 'api' : 'codex' },
 })
+watch(() => props.section, () => { error.value = '' })
 
 function openAgent(item) {
   error.value = ''
@@ -105,11 +105,11 @@ function saveAccount() {
 <template>
   <div class="settings">
     <nav aria-label="設定項目">
-      <button v-for="(name, index) in tabs" :key="name" :aria-pressed="tab === index" @click="tab = index; error = ''">{{ name }}</button>
+      <button v-for="(name, id) in settingsSections" :key="id" :aria-pressed="section === id" @click="emit('section', id)">{{ name }}</button>
     </nav>
     <section class="settings-content">
       <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <template v-if="tab === 0">
+      <template v-if="section === 'agents'">
         <h3>定義済みのエージェント</h3>
         <table>
           <tbody>
@@ -147,7 +147,7 @@ function saveAccount() {
           </div>
         </form>
       </template>
-      <template v-else-if="tab === 1">
+      <template v-else-if="section === 'model-provider'">
         <h3>接続済み</h3>
         <p v-if="!connections.length" class="muted">登録されているモデルプロバイダはありません</p>
         <ul v-else class="connections">
@@ -174,7 +174,7 @@ function saveAccount() {
           </div>
         </form>
       </template>
-      <template v-else-if="tab === 2">
+      <template v-else-if="section === 'cli-agents'">
         <p class="muted">CLI の接続は準備中です。</p>
         <h4>Codex</h4>
         <button disabled>+ChatGPT Subscription</button>
