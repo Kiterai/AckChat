@@ -337,7 +337,7 @@ function applyTurnSettings(turn) {
   agentId.value = turn?.agent.id ?? ''
   modelId.value = turn ? `${turn.connection_id}:${turn.model}` : ''
   effort.value = efforts.value.includes(turn?.effort) ? turn.effort : 'default'
-  access.value = 'none'
+  access.value = turn?.access ?? 'none'
 }
 
 function positionEffortMenu(event) {
@@ -632,9 +632,9 @@ onUnmounted(() => source?.close())
               <div class="metadata">
                 <Icon name="pen-nib" />
                 <span class="metadata-name" :title="turn.agent.name">{{ turn.agent.name }}</span>
-                <span class="metadata-name" :title="turn.model">{{ turn.model }}</span>
+                 <span class="metadata-name" :title="turn.model">{{ turn.model_display_name ?? turn.model }}</span>
                 <span>{{ turn.effort === 'default' ? 'Default' : turn.effort }}</span>
-                <button @click="detail = turn.agent; modal = 'detail'">詳細</button>
+                 <button @click="detail = turn; modal = 'detail'">詳細</button>
                 <span v-if="turn.elapsed_ms !== null">{{ (turn.elapsed_ms / 1000).toFixed(1) }}秒</span>
               </div>
             </div>
@@ -701,15 +701,30 @@ onUnmounted(() => source?.close())
       <button @click="togglePin(context.item)">{{ context.item.pinned ? 'ピン留めを外す' : 'ピン留め' }}</button>
       <button @click="beginRename(context.item)">名前を変更</button><button @click="removeItem(context.item)">削除</button>
     </div>
-    <Modal v-if="modal" :key="modal" :title="{ settings: '設定', search: '検索', detail: 'エージェント定義の詳細', agent: 'エージェントを選択', model: 'モデルを選択' }[modal]"
+    <Modal v-if="modal" :key="modal" :title="{ settings: '設定', search: '検索', detail: '応答の詳細', agent: 'エージェントを選択', model: 'モデルを選択' }[modal]"
       @close="modal = ''">
       <Settings v-if="modal === 'settings'" :email="email" :agents="settings.agents" :connections="settings.connections"
         :reload="reloadSettings" @account="email = $event" @logout="clearAccount" />
       <Search v-else-if="modal === 'search'" @select="openSession($event.session_id, $event.id, $event.role)" />
-      <dl v-else-if="modal === 'detail'">
-        <dt>表示名</dt><dd>{{ detail.name }}</dd><dt>バックエンド</dt><dd>{{ detail.backend }}</dd>
-        <dt>システムプロンプト</dt><dd class="message-text">{{ detail.system_prompt }}</dd>
-      </dl>
+      <template v-else-if="modal === 'detail'">
+        <dl>
+          <dt>エージェント応答日時</dt>
+          <dd>{{ detail.responded_at ? new Date(detail.responded_at).toLocaleString('ja-JP') : '—' }}</dd>
+          <dt>応答エージェント名</dt><dd>{{ detail.agent.name }}</dd>
+          <dt>応答モデル名</dt><dd>{{ detail.model_display_name ?? detail.model }}</dd>
+          <dt>エフォート設定</dt><dd>{{ detail.effort === 'default' ? 'Default' : detail.effort }}</dd>
+          <dt>過去のセッションへのアクセス</dt><dd>{{ accessNames[detail.access ?? 'none'] }}</dd>
+        </dl>
+        <h3>応答時点のエージェント定義</h3>
+        <dl>
+          <dt>表示名</dt><dd>{{ detail.agent.name }}</dd>
+          <dt>バックエンド</dt><dd>{{ detail.agent.backend }}</dd>
+          <dt>システムプロンプト</dt><dd class="message-text">{{ detail.agent.system_prompt || '—' }}</dd>
+          <dt>現在時刻の取得</dt><dd>{{ detail.agent.time_info ? '有効' : '無効' }}</dd>
+          <dt>モデル情報の取得</dt><dd>{{ detail.agent.model_info ? '有効' : '無効' }}</dd>
+          <dt>Web検索</dt><dd>{{ detail.agent.web_search_enabled ? detail.agent.web_search_provider : '無効' }}</dd>
+        </dl>
+      </template>
       <template v-else>
         <label class="picker-search"><Icon name="search" /><input v-model="filter" autofocus placeholder="検索..." aria-label="絞り込み"></label>
         <p v-if="modal === 'model' && loadingModels" class="muted" role="status">モデル一覧を取得中です。</p>

@@ -43,7 +43,11 @@ pub async fn history(State(app): State<App>, Path(id): Path<Uuid>) -> Result<Jso
         .await?
         .ok_or_else(Error::missing)?;
     let turns: Vec<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(t) - 'created_at' FROM turns t WHERE session_id = $1 ORDER BY ordinal",
+        "SELECT to_jsonb(t) || jsonb_build_object(
+            'model_display_name', COALESCE(t.model_display_name, c.model_names ->> t.model, t.model),
+            'responded_at', COALESCE(t.responded_at, t.created_at + t.elapsed_ms * interval '1 millisecond'))
+         FROM turns t LEFT JOIN connections c ON c.id = t.connection_id
+         WHERE t.session_id = $1 ORDER BY t.ordinal",
     )
     .bind(id)
     .fetch_all(&mut *tx)
@@ -189,11 +193,17 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
         "time_info": agent.time_info, "model_info": agent.model_info,
         "web_search_enabled": agent.web_search_enabled, "web_search_provider": agent.web_search_provider
     });
+    let model_display_name = connection
+        .model_names
+        .get(&input.model)
+        .unwrap_or(&input.model);
     sqlx::query(
-        "INSERT INTO turns (id, session_id, parent_id, prompt, state, agent, connection_id, model, effort)
-         VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8)")
+        "INSERT INTO turns (id, session_id, parent_id, prompt, state, agent, connection_id, model, effort,
+                            model_display_name, access)
+         VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8, $9, $10)")
         .bind(input.id).bind(session_id).bind(input.parent_id).bind(&input.prompt).bind(snapshot)
-        .bind(input.connection_id).bind(&input.model).bind(&input.effort).execute(&mut *tx).await?;
+        .bind(input.connection_id).bind(&input.model).bind(&input.effort).bind(model_display_name)
+        .bind(&input.access).execute(&mut *tx).await?;
     tx.commit().await?;
 
     let mut messages = Vec::new();
@@ -223,7 +233,9 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
             .await;
         let error = result.as_ref().err().map(String::as_str);
         if let Err(error) =
-            sqlx::query("UPDATE turns SET state = $2, error = $3, elapsed_ms = $4 WHERE id = $1")
+            sqlx::query(
+                "UPDATE turns SET state = $2, error = $3, elapsed_ms = $4, responded_at = now() WHERE id = $1",
+            )
                 .bind(input.id)
                 .bind(if error.is_none() { "done" } else { "error" })
                 .bind(error)
@@ -1026,7 +1038,8 @@ pub async fn stream(
             loop {
                 let result: std::result::Result<Option<Value>, _> = sqlx::query_scalar(
                     "SELECT jsonb_build_object('answer', answer, 'tool_calls', tool_calls,
-                                           'state', state, 'error', error, 'elapsed_ms', elapsed_ms)
+                                           'state', state, 'error', error, 'elapsed_ms', elapsed_ms,
+                                           'responded_at', responded_at)
                  FROM turns WHERE id = $1",
                 )
                 .bind(id)
