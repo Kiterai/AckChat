@@ -79,6 +79,7 @@ textarea { resize: vertical; }
 svg { width: 1.2rem; height: 1.2rem; flex: none; vertical-align: middle; }
 hr { border: 0; border-top: 1px solid var(--line); margin: .9rem 0; }
 h1, h2, h3, h4, p { margin: 0 0 .65rem; }
+h1, h2, h3 { margin-top: 1.1rem; }
 h1 { font-size: 1.4rem; }
 h2 { font-size: 1.2rem; }
 h3 { font-size: 1rem; }
@@ -239,6 +240,7 @@ dialog::backdrop { background: rgb(0 0 0 / .38); }
 .settings nav button { text-align: left; border: 0; background: transparent; }
 .settings nav button:hover, .settings nav button[aria-pressed="true"] { background: var(--surface); }
 .settings-content { min-width: 0; container-type: inline-size; }
+.settings-content > h3:first-child { margin-top: 0; }
 .web-search-setting, .web-search-controls { display: flex; align-items: center; gap: .5rem; }
 .web-search-setting { justify-content: space-between; }
 .web-search-setting label { white-space: nowrap; }
