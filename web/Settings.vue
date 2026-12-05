@@ -144,8 +144,10 @@ function saveAccount() {
         <h4>OpenAI互換API</h4>
         <form @submit.prevent="saveConnection('responses', compatibility)">
           <input v-model="compatibility.base" type="url" placeholder="base URL" aria-label="base URL" required>
-          <input v-model="compatibility.key" type="password" placeholder="APIキー" aria-label="OpenAI互換APIキー" required>
-          <button :disabled="busy">+追加</button>
+          <div class="connection-inline">
+            <input v-model="compatibility.key" type="password" placeholder="APIキー" aria-label="OpenAI互換APIキー" required>
+            <button :disabled="busy">+追加</button>
+          </div>
         </form>
       </template>
       <template v-else-if="tab === 2">

@@ -55,7 +55,10 @@ const currentGroup = computed(() => {
   const id = session.value ? currentSession.value?.group_id : draftGroupId.value
   return items.value.find(item => item.is_group && item.id === id)
 })
-const topItems = computed(() => items.value.filter(item => !item.group_id))
+const librarySections = computed(() => items.value.filter(item => !item.group_id).map(item => ({
+  item,
+  children: item.is_group ? items.value.filter(child => child.group_id === item.id) : [],
+})))
 const apiAgents = computed(() => settings.value.agents.filter(agent => agent.backend === 'api'))
 const agent = computed(() => apiAgents.value.find(item => item.id === agentId.value) ?? apiAgents.value[0])
 const modelConnections = computed(() => settings.value.connections.map(connection => ({
@@ -469,13 +472,16 @@ onUnmounted(() => source?.close())
     <aside class="library" :class="{ open: left }">
       <header>
         <div class="bar"><h1>AckChat</h1><button class="icon-button" :aria-label="dark ? 'ライトモード' : 'ダークモード'" @click="dark = !dark"><Icon :name="dark ? 'sun' : 'moon'" /></button></div>
+        <hr>
         <button class="nav-button" @click="resetChat"><Icon name="edit" /> 新規チャット</button>
         <button class="nav-button" @click="libraryAction('/groups', 'POST')"><Icon name="folder" /> 新規チャットフォルダ</button>
         <button class="nav-button" @click="modal = 'search'"><Icon name="search" /> 検索</button>
+        <hr>
+        <h2 id="library-heading">チャット一覧</h2>
       </header>
-      <nav class="library-list" aria-label="チャット一覧" @dragover.prevent @drop.self.prevent="drop(null)">
-        <template v-for="top in topItems" :key="top.id">
-          <div v-for="item in (top.is_group ? [top, ...items.filter(child => child.group_id === top.id)] : [top])" :key="item.id"
+      <nav class="library-list" aria-labelledby="library-heading" @dragover.prevent @drop.self.prevent="drop(null)">
+        <template v-for="section in librarySections" :key="section.item.id">
+          <div v-for="item in [section.item, ...section.children]" :key="item.id"
             class="library-row" :class="{ child: item.group_id, active: item.id === session, 'drop-target': touchTarget === item.id }"
             :data-library-item="item.id"
             :draggable="rename?.id !== item.id" @dragstart="startDrag($event, item)" @dragend="dragging = null"
@@ -491,6 +497,7 @@ onUnmounted(() => source?.close())
               draggable="false" @pointerdown.stop="touchDragStart($event, item)" @pointermove="touchDragMove"
               @pointerup="touchDragEnd" @lostpointercapture="clearTouchDrag">⠿</button>
           </div>
+          <p v-if="section.item.is_group && !section.children.length" class="library-empty muted">フォルダは空です</p>
         </template>
         <div class="drop-end" :class="{ 'drop-target': touchTarget === 'end' }" @dragover.prevent @drop.stop.prevent="drop(null)"></div>
       </nav>

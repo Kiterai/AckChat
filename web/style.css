@@ -64,6 +64,8 @@ h4 { font-size: .95rem; margin-top: .85rem; }
 .library, .tree-sidebar { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: var(--panel); min-width: 0; }
 .library { border-right: 1px solid var(--line); }
 .library header, .library footer, .tree-sidebar header { padding: .65rem; }
+.library header hr { margin: .5rem 0; }
+.library header h2 { font-size: 1rem; margin: 0; }
 .library footer { border-top: 1px solid var(--line); }
 .email, .library-name span, .tree-text, .chat-header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-button, .library-name, .tree-text, .tree-count, .row-menu {
@@ -75,8 +77,9 @@ h4 { font-size: .95rem; margin-top: .85rem; }
 .library-list, .tree-list { overflow: auto; padding: .35rem .5rem; }
 .library-row, .tree-row { display: flex; align-items: center; min-width: 0; border-radius: .4rem; }
 .library-row:hover, .library-row.active, .library-name[aria-pressed="true"] { background: var(--surface); }
-.library-row.child, .tree-row.alternative { padding-inline-start: 1.5em; }
+.library-row.child, .library-empty, .tree-row.alternative { padding-inline-start: 1.5em; }
 .library-name { flex: 1; min-width: 0; display: flex; gap: .4rem; align-items: center; padding: .42rem .45rem; }
+.library-empty { margin: .25rem .45rem .5rem; }
 .drop-end { height: 2rem; }
 .row-menu { padding: .3rem; }
 .touch-handle { display: none; }
@@ -131,8 +134,8 @@ dialog::backdrop { background: rgb(0 0 0 / .38); }
 .dialog-body > header { margin-bottom: .75rem; }
 .settings { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: 1rem; }
 .settings nav { display: flex; flex-direction: column; gap: .25rem; }
-.settings nav button { text-align: left; }
-.settings nav button[aria-pressed="true"] { background: var(--surface); }
+.settings nav button { text-align: left; border: 0; background: transparent; }
+.settings nav button:hover, .settings nav button[aria-pressed="true"] { background: var(--surface); }
 .settings-content { min-width: 0; container-type: inline-size; }
 @container (min-width: 29rem) {
   .list-form > label:not(.multiline) {
@@ -144,7 +147,7 @@ dialog::backdrop { background: rgb(0 0 0 / .38); }
 .settings td { padding: .2rem; overflow-wrap: anywhere; }
 .connections { padding: 0; margin-bottom: 1rem; }
 .connections li { display: flex; align-items: center; justify-content: space-between; gap: .65rem; padding: .4rem; overflow-wrap: anywhere; }
-.connection-inline { grid-template-columns: minmax(0, 1fr) auto; }
+.connection-inline { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .65rem; }
 .account-actions { display: flex; justify-content: flex-end; gap: .5rem; }
 .account-actions button { font-size: .85rem; padding: .25rem .5rem; }
 .account-actions .logout { color: var(--error); }
