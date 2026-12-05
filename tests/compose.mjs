@@ -147,6 +147,18 @@ async function mockResponses(request, response) {
   }
   const send = event => response.write(`data: ${JSON.stringify(event)}\r\n\r\n`)
   response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  const last = body.input.at(-1)
+  if (last.role === 'user' && ['フォルダ内を参照', '全体を参照'].includes(last.content) && !body.max_output_tokens) {
+    assert.ok(body.tools.some(tool => tool.name === 'search_conversation_history'))
+    const item = {
+      type: 'function_call', name: 'search_conversation_history', call_id: 'history',
+      arguments: JSON.stringify({ query: '会話の返答', group_id: null }),
+    }
+    send({ type: 'response.output_item.done', output_index: 0, item })
+    send({ type: 'response.completed', response: { output: [item] } })
+    response.end()
+    return
+  }
   if (body.max_output_tokens) {
     send({ type: 'response.output_text.delta', delta: summary })
   } else {
@@ -158,11 +170,11 @@ async function mockResponses(request, response) {
   response.end()
 }
 
-async function submit(settings, prompt, session_id, parent_id, state = 'done', group_id) {
+async function submit(settings, prompt, session_id, parent_id, state = 'done', group_id, access = 'none') {
   const id = crypto.randomUUID()
   const body = {
     id, session_id, group_id, parent_id, prompt, agent_id: settings.agents[0].id,
-    connection_id: settings.connections[0].id, model: 'verification-model', effort: 'default', access: 'none',
+    connection_id: settings.connections[0].id, model: 'verification-model', effort: 'default', access,
   }
   const first = await request('/api/turns', { method: 'POST', body })
   const retry = await request('/api/turns', { method: 'POST', body })
@@ -228,6 +240,7 @@ async function verifyChat() {
   })
   const first = await submit(settings, firstPrompt, null, null, 'done', folder.id)
   assert.equal(requests.filter(body => !body.max_output_tokens).length, 1)
+  assert.ok(!requests[0].tools?.some(tool => tool.name === 'search_conversation_history'))
   const library = await libraryWithSummary(first.session_id)
   assert.equal(library.find(item => item.id === first.session_id).group_id, folder.id)
   await pin(first.session_id, true)
@@ -279,6 +292,26 @@ async function verifyChat() {
   assert.deepEqual(vectorHits.slice(0, 3).map(hit => hit.role), ['assistant', 'assistant', 'assistant'])
   assert.equal(new Set(vectorHits.map(hit => `${hit.id}/${hit.role}`)).size, 7)
   assert.ok(vectorHits.every(hit => hit.parts.every(part => !part.matched)))
+  const outside = await submit(settings, 'フォルダ外の会話', null, null)
+  for (let attempt = 0; attempt < 60; attempt++) {
+    vectorHits = await search('会話の返答', 'vector')
+    if (vectorHits.some(hit => hit.session_id === outside.session_id && hit.role === 'assistant')) break
+    await delay(500)
+  }
+  assert.ok(vectorHits.some(hit => hit.session_id === outside.session_id))
+  const historySessions = () => {
+    const call = requests.flatMap(body => body.input).findLast(item => item.type === 'function_call_output')
+    return new Set(JSON.parse(call.output).results.map(hit => hit.session_id))
+  }
+  const groupSearch = await submit(settings, 'フォルダ内を参照', null, null, 'done', folder.id, 'group')
+  assert.deepEqual(historySessions(), new Set([first.session_id]))
+  const allSearch = await submit(settings, '全体を参照', null, null, 'done', null, 'all')
+  const allSessions = historySessions()
+  assert.ok(allSessions.has(first.session_id) && allSessions.has(outside.session_id))
+  assert.ok(!allSessions.has(allSearch.session_id))
+  for (const item of [outside, groupSearch, allSearch]) {
+    await request(`/api/sessions/${item.session_id}`, { method: 'DELETE', status: 204 })
+  }
   await verifyData()
   await request(`/api/agents/${settings.agents[0].id}`, {
     method: 'PATCH', status: 204, body: { name: '変更後の定義', backend: 'api', system_prompt: '' },

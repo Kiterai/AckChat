@@ -12,6 +12,12 @@ use uuid::Uuid;
 
 const MAX_HITS: usize = 60;
 
+#[derive(Clone, Copy)]
+pub struct HistoryScope {
+    pub session_id: Uuid,
+    pub group_id: Option<Uuid>,
+}
+
 #[derive(Deserialize)]
 pub struct Search {
     q: String,
@@ -58,7 +64,7 @@ pub async fn search(State(app): State<App>, Query(query): Query<Search>) -> Resu
         return Err(Error::bad("検索語は256文字以内で入力してください"));
     }
     if query.mode == "vector" {
-        return vector(&app, query.q.trim()).await.map(Json);
+        return vector(&app, query.q.trim(), None).await.map(Json);
     }
     let fuzzy = match query.mode.as_str() {
         "exact" => false,
@@ -117,7 +123,20 @@ pub async fn search(State(app): State<App>, Query(query): Query<Search>) -> Resu
     Ok(Json(hits))
 }
 
-async fn vector(app: &App, query: &str) -> Result<Vec<Hit>> {
+pub async fn history_tool(app: &App, query: &str, scope: HistoryScope) -> serde_json::Value {
+    use serde_json::json;
+
+    let query = query.trim();
+    if query.is_empty() || query.chars().count() > 256 || query.contains('\0') {
+        return json!({ "error": "Provide a non-empty search query of at most 256 characters" });
+    }
+    match vector(app, query, Some(scope)).await {
+        Ok(hits) => json!({ "results": hits }),
+        Err(error) => json!({ "error": error.1 }),
+    }
+}
+
+async fn vector(app: &App, query: &str, scope: Option<HistoryScope>) -> Result<Vec<Hit>> {
     if query.is_empty() || query.contains('\0') {
         return Ok(Vec::new());
     }
@@ -136,6 +155,17 @@ async fn vector(app: &App, query: &str) -> Result<Vec<Hit>> {
         "WITH best_chunks AS (
              SELECT DISTINCT ON (job_id) job_id, start_byte, embedding <=> $1::text::vector AS distance
              FROM message_embeddings
+             WHERE $3::uuid IS NULL OR job_id IN (
+                 SELECT j.id FROM message_embedding_jobs j
+                 JOIN turns t ON t.id = j.turn_id
+                 JOIN sessions s ON s.id = t.session_id
+                 WHERE s.id <> $3 AND ($4::uuid IS NULL OR s.group_id = $4)
+                   AND EXISTS (
+                       SELECT 1 FROM sessions current_session
+                       WHERE current_session.id = $3
+                         AND ($4 IS NULL OR current_session.group_id = $4)
+                   )
+             )
              ORDER BY job_id, distance, start_byte
          ), top_messages AS (
              SELECT job_id, start_byte, distance FROM best_chunks
@@ -150,7 +180,9 @@ async fn vector(app: &App, query: &str) -> Result<Vec<Hit>> {
          ORDER BY m.distance, m.job_id DESC",
     )
     .bind(embedding)
-    .bind(MAX_HITS as i64)
+    .bind(if scope.is_some() { 10_i64 } else { MAX_HITS as i64 })
+    .bind(scope.map(|scope| scope.session_id))
+    .bind(scope.and_then(|scope| scope.group_id))
     .fetch_all(&app.db)
     .await?;
     Ok(rows

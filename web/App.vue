@@ -73,8 +73,12 @@ const branchOrdinal = computed(() => tree.value.byId.get(branch.value)?.ordinal 
 const currentSession = computed(() => items.value.find(item => item.id === session.value))
 const title = computed(() => currentSession.value?.name ?? '新規チャット')
 const currentGroup = computed(() => {
-  const id = session.value ? currentSession.value?.group_id : draftGroupId.value
+  const id = currentSession.value ? currentSession.value.group_id : draftGroupId.value
   return items.value.find(item => item.is_group && item.id === id)
+})
+const availableAccess = computed(() => {
+  if (!settings.value.history_search_available) return ['none']
+  return currentGroup.value ? ['none', 'group', 'all'] : ['none', 'all']
 })
 const librarySections = computed(() => items.value.filter(item => !item.group_id).map(item => ({
   item,
@@ -123,6 +127,9 @@ watch(dark, value => {
 }, { immediate: true })
 watch(efforts, list => {
   if (!list.includes(effort.value)) effort.value = 'default'
+})
+watch(availableAccess, list => {
+  if (!list.includes(access.value)) access.value = 'none'
 })
 watch(items, (list, _, cleanup) => {
   if (!list.some(item => item.title_pending)) return
@@ -312,7 +319,7 @@ async function openSession(id, target, role) {
       retry = null
     }
     session.value = id
-    draftGroupId.value = null
+    draftGroupId.value = data.group_id
     error.value = ''
     turns.value = data.turns
     branch.value = null
@@ -364,7 +371,8 @@ async function send() {
   const request = selection
   const parent = branch.value ? tree.value.byId.get(branch.value).parent_id : leaf.value
   const message = {
-    session_id: session.value, group_id: session.value ? null : currentGroup.value?.id ?? null,
+    session_id: session.value,
+    group_id: !session.value || access.value === 'group' ? currentGroup.value?.id ?? null : null,
     parent_id: parent, prompt: draft.value, agent_id: agent.value.id,
     connection_id: model.value.connection.id, model: model.value.modelId, effort: effort.value, access: access.value,
   }
@@ -421,7 +429,7 @@ function applyTurnSettings(turn) {
   agentId.value = turn?.agent.id ?? ''
   modelId.value = turn ? `${turn.connection_id}:${turn.model}` : ''
   effort.value = efforts.value.includes(turn?.effort) ? turn.effort : 'default'
-  access.value = turn?.access ?? 'none'
+  access.value = availableAccess.value.includes(turn?.access) ? turn.access : 'none'
 }
 
 function positionEffortMenu(event) {
@@ -800,7 +808,7 @@ onUnmounted(() => {
             <span class="compose-setting" :class="{ muted: !currentGroup }"><Icon name="folder" />{{ currentGroup?.name ?? 'グループなし' }}</span>
             <label class="compose-setting"><Icon name="archive" />{{ accessLabel }}
               <select v-model="access" :disabled="unavailable">
-                <option v-for="(name, value) in accessNames" :key="value" :value="value" :disabled="value !== 'none'">{{ name }}</option>
+                 <option v-for="(name, value) in accessNames" :key="value" :value="value" :disabled="!availableAccess.includes(value)">{{ name }}</option>
               </select>
             </label>
             <button v-if="branch" type="button" @click="branch = null">分岐準備を取消</button>

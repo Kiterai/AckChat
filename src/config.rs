@@ -161,7 +161,8 @@ pub async fn settings(State(app): State<App>) -> Result<Json<Value>> {
     let web_search_providers = crate::web_search::configured(&app).await?;
     Ok(Json(json!({
         "agents": agents, "connections": connections, "recent": recent,
-        "web_search_providers": web_search_providers
+        "web_search_providers": web_search_providers,
+        "history_search_available": app.embeddings.is_some()
     })))
 }
 
