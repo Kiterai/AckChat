@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from './api'
 import Icon from './Icon.vue'
+import MessageMarkdown from './MessageMarkdown.vue'
 import Modal from './Modal.vue'
 import Search from './Search.vue'
 import Settings from './Settings.vue'
@@ -525,7 +526,7 @@ onUnmounted(() => source?.close())
               </div>
             </div>
             <div :id="`assistant-${turn.id}`" class="answer">
-              <div v-if="turn.answer" class="message-text">{{ turn.answer }}</div>
+              <MessageMarkdown v-if="turn.answer" :text="turn.answer" :running="turn.state === 'running'" />
               <div v-if="turn.state === 'running'" class="typing" role="status" aria-label="回答生成中"><span>・</span><span>・</span><span>・</span></div>
               <p v-if="turn.error" class="error" role="alert">{{ turn.error }}</p>
               <div class="metadata">

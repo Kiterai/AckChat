@@ -101,6 +101,11 @@ article { margin: .75rem 0 1.7rem; }
 .bubble:disabled { opacity: 1; }
 .bubble:not(:disabled):hover { background: var(--line); }
 .bubble, .message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-markdown { min-width: 0; overflow-wrap: anywhere; }
+.message-markdown > :first-child { margin-top: 0; }
+.message-markdown > :last-child { margin-bottom: 0; }
+.message-markdown pre { white-space: pre-wrap; }
+.message-markdown img { display: block; max-width: 100%; height: auto; }
 .versions, .metadata { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; color: var(--muted); font-size: .85rem; }
 .versions button, .metadata button { background: transparent; border: 0; padding: .18rem .35rem; }
 .metadata { margin-top: .4rem; }

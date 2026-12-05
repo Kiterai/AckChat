@@ -24,7 +24,7 @@ COPY tests/compose.mjs ./
 CMD ["node", "compose.mjs"]
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata plantuml graphviz fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 ackchat && mkdir /data && chown ackchat /data
 WORKDIR /app

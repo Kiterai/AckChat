@@ -1,6 +1,7 @@
 mod auth;
 mod chat;
 mod config;
+mod diagrams;
 mod library;
 mod search;
 
@@ -150,6 +151,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/turns", post(chat::send))
         .route("/turns/{id}/stream", get(chat::stream))
         .route("/search", get(search::search))
+        .route("/diagrams/plantuml", post(diagrams::plantuml))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_account));
     let api = protected
         .route("/login", post(auth::login))
