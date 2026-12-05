@@ -9,17 +9,23 @@ const backends = { codex: 'Codex CLI', claude: 'Claude Code CLI', gemini: 'Gemin
 const tab = ref(0)
 const error = ref('')
 const busy = ref(false)
-const agent = ref(blankAgent())
+const agent = ref(null)
 const account = ref({ email: props.email, password: '', confirmation: '' })
 const compatibility = ref({ base: '', key: '' })
 const anthropic = ref({ key: '' })
 const mode = computed({
-  get: () => agent.value.backend === 'api' ? 'api' : 'cli',
+  get: () => agent.value?.backend === 'api' ? 'api' : 'cli',
   set: value => { agent.value.backend = value === 'api' ? 'api' : 'codex' },
 })
 
-function blankAgent() {
-  return { id: null, name: '', backend: 'api', system_prompt: '' }
+function openAgent(item) {
+  error.value = ''
+  agent.value = item ? { ...item } : { id: null, name: '', backend: 'api', system_prompt: '' }
+}
+
+function cancelAgent() {
+  agent.value = null
+  error.value = ''
 }
 
 async function action(operation) {
@@ -40,8 +46,8 @@ function saveAgent() {
     await api(id ? `/agents/${id}` : '/agents', id ? 'PATCH' : 'POST', {
       name, backend, system_prompt: backend === 'api' ? system_prompt : '',
     })
+    agent.value = null
     await props.reload()
-    agent.value = blankAgent()
   })
 }
 
@@ -49,8 +55,8 @@ function removeAgent(item) {
   if (!confirm(`「${item.name}」を削除しますか？`)) return
   action(async () => {
     await api(`/agents/${item.id}`, 'DELETE')
+    if (agent.value?.id === item.id) agent.value = null
     await props.reload()
-    if (agent.value.id === item.id) agent.value = blankAgent()
   })
 }
 
@@ -104,14 +110,14 @@ function saveAccount() {
           <tbody>
             <tr v-for="item in agents" :key="item.id">
               <td>{{ item.name }}</td>
-              <td><button @click="agent = { ...item }">編集</button></td>
+              <td><button :disabled="busy || agent?.id === item.id" @click="openAgent(item)">編集</button></td>
               <td><button :disabled="busy" @click="removeAgent(item)">削除</button></td>
             </tr>
           </tbody>
         </table>
-        <button @click="agent = blankAgent()">+新規エージェント</button>
-        <hr>
-        <form class="list-form" @submit.prevent="saveAgent">
+        <button :disabled="busy || agent?.id === null" @click="openAgent()">+新規エージェント</button>
+        <form v-if="agent" class="list-form" @submit.prevent="saveAgent">
+          <hr>
           <label><span>表示名</span><input v-model="agent.name" required maxlength="120"></label>
           <label><span>バックエンド</span>
             <select v-model="mode"><option value="cli">CLIバックエンド</option><option value="api">APIバックエンド</option></select>
@@ -120,7 +126,10 @@ function saveAccount() {
             <select v-model="agent.backend"><option v-for="(name, id) in backends" :key="id" :value="id">{{ name }}</option></select>
           </label>
           <label v-else class="multiline"><span>システムプロンプト</span><textarea v-model="agent.system_prompt" rows="4"></textarea></label>
-          <button :disabled="busy">{{ agent.id ? '適用' : '+追加' }}</button>
+          <div class="settings-actions">
+            <button :disabled="busy">{{ agent.id ? '適用' : '+追加' }}</button>
+            <button class="danger" type="button" :disabled="busy" @click="cancelAgent">キャンセル</button>
+          </div>
         </form>
       </template>
       <template v-else-if="tab === 1">
@@ -163,9 +172,9 @@ function saveAccount() {
         <label><span>パスワード</span><input v-model="account.password" type="password" minlength="8" autocomplete="new-password"></label>
         <label><span>パスワード(確認)</span><input v-model="account.confirmation" type="password" autocomplete="new-password"></label>
         <hr>
-        <div class="account-actions">
+        <div class="settings-actions">
           <button :disabled="busy">適用</button>
-          <button class="logout" type="button" :disabled="busy" @click="action(async () => { await api('/logout', 'POST'); emit('logout') })">ログアウト</button>
+          <button class="danger" type="button" :disabled="busy" @click="action(async () => { await api('/logout', 'POST'); emit('logout') })">ログアウト</button>
         </div>
       </form>
     </section>
