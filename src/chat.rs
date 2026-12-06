@@ -946,7 +946,7 @@ fn workspace_tools(anthropic: bool) -> Vec<Value> {
             json!({ "path": path, "action": { "type": "string", "enum": ["write", "replace", "mkdir", "delete"] },
                 "text": { "type": "string" }, "old": { "type": "string" } }), json!(["path", "action"])),
         ("file_save", "Attach a workspace file (up to 8 MiB, any file type) to the current reply for the user to download.",
-            json!({ "path": path }), json!(["path"])),
+            json!({ "path": { "type": "string", "description": "Path relative to the workspace root, or an absolute path under /work" } }), json!(["path"])),
     ].into_iter().map(|(name, description, properties, required)| {
         function_tool(anthropic, name, description, json!({
             "type": "object", "properties": properties, "required": required, "additionalProperties": false

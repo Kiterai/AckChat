@@ -12,24 +12,27 @@ import sys
 import tempfile
 
 
-ROOT = Path("/work")
+WORK_DIR = "/work"
+ROOT = Path(WORK_DIR)
 TEXT_LIMIT = 32_768
 FILE_LIMIT = 8 * 1024 * 1024
 MEDIA_LIMIT = 1024 * 1024
 RESULT_LIMIT = 100
 
 
-def relative(value):
+def relative(value, *, allow_workspace_absolute=False):
     if not isinstance(value, str) or not value or len(value) > 1024:
-        raise ValueError("Provide a relative path (at most 1024 characters)")
+        raise ValueError("Provide a workspace path (at most 1024 characters)")
     path = PurePosixPath(value)
+    if allow_workspace_absolute and path.is_relative_to(WORK_DIR):
+        path = path.relative_to(WORK_DIR)
     if path.is_absolute() or ".." in path.parts:
         raise ValueError("The path must stay inside the workspace")
     return path
 
 
-def workspace_path(value):
-    path = ROOT / relative(value)
+def workspace_path(relative_path):
+    path = ROOT / relative_path
     if not path.resolve().is_relative_to(ROOT):
         raise ValueError("The path must stay inside the workspace")
     return path
@@ -135,11 +138,11 @@ def operation(name, args):
         return run_python(args["code"])
     if name == "file_glob":
         return search_paths(args["path"])
-    path = workspace_path(args["path"])
+    path = workspace_path(relative(args["path"], allow_workspace_absolute=name == "file_save"))
     if name == "file_edit":
         return edit(path, args)
     if name == "file_save":
-        return {"data": base64.b64encode(regular_file(path, FILE_LIMIT)).decode()}
+        return {"name": path.name, "data": base64.b64encode(regular_file(path, FILE_LIMIT)).decode()}
     if name == "file_read" and args.get("format") == "pdf":
         data = regular_file(path, MEDIA_LIMIT)
         if not data.startswith(b"%PDF-"):

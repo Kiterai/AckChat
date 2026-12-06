@@ -240,7 +240,7 @@ impl Workspace {
         let result = self.execute(&app.workspaces, turn, name, &input).await;
         match result {
             Ok(value) if value.get("error").is_some() => value,
-            Ok(value) if name == "file_save" => save(app, turn, &input, value)
+            Ok(value) if name == "file_save" => save(app, turn, value)
                 .await
                 .unwrap_or_else(|error| json!({ "error": error })),
             Ok(value) => value,
@@ -378,19 +378,13 @@ pub fn media(result: &Value, anthropic: bool) -> Option<Value> {
     Some(json!([block]))
 }
 
-async fn save(
-    app: &App,
-    turn: Uuid,
-    input: &Value,
-    value: Value,
-) -> std::result::Result<Value, &'static str> {
-    let name = input["path"]
+async fn save(app: &App, turn: Uuid, value: Value) -> std::result::Result<Value, &'static str> {
+    let name = value["name"]
         .as_str()
-        .and_then(|path| path.trim_end_matches('/').rsplit('/').next())
         .filter(|name| {
-            !name.is_empty()
+            !matches!(*name, "" | "." | "..")
                 && name.len() <= 255
-                && !name.contains(['\\', ':'])
+                && !name.contains(['/', '\\', ':'])
                 && !name.contains(char::is_control)
         })
         .ok_or("Invalid download filename")?;

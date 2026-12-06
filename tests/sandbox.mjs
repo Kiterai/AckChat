@@ -18,6 +18,7 @@ const code = [
   `Path('document.pdf').write_bytes(b64decode('${pdfHeader}'))`,
   'mount = statvfs(".")',
   'limits = {"storage": mount.f_blocks * mount.f_frsize}',
+  `limits["report_path"] = str(Path(${JSON.stringify(report)}).resolve())`,
   'cgroup = Path("/sys/fs/cgroup")',
   'for key in ("cpu.max", "memory.max", "memory.swap.max", "pids.max"):',
   '    if (cgroup / key).exists():',
@@ -127,7 +128,9 @@ async function provider(req, res) {
         tool('file_grep', { path: report, pattern: '^saved$' }),
         tool('file_read', { path: 'pixel.png', format: 'image' }, 'image'),
         tool('file_read', { path: 'document.pdf', format: 'pdf' }, 'pdf'),
-        tool('file_save', { path: report }),
+        tool('file_save', { path: limits.report_path }),
+        tool('file_save', { path: 'document.pdf' }, 'relative_save'),
+        tool('file_save', { path: '/work/../work/document.pdf' }, 'outside_save'),
       ])
     }
     assert.match(results.file_edit.diff, /\+saved/)
@@ -137,6 +140,8 @@ async function provider(req, res) {
     assert.equal(results.image[0].image_url, `data:image/png;base64,${png}`)
     assert.equal(results.pdf[0].file_data, `data:application/pdf;base64,${pdfHeader}`)
     assert.deepEqual(results.file_save, { name: report, size: 6, saved: true })
+    assert.deepEqual(results.relative_save, { name: 'document.pdf', size: 9, saved: true })
+    assert.match(results.outside_save.error, /inside the workspace/)
     firstContinuation.resolve()
     await hold.promise
     return send([], 'saved')
@@ -227,13 +232,15 @@ try {
   assert.match(completed.tool_calls.find(call => call.label === 'ファイル編集 replace').expansion, /\+saved/)
   assert.equal((await containers(first)).length, 0)
   assert.equal((await containers(second)).length, 0)
-  const [file] = completed.files
+  assert.equal(completed.files.length, 2)
+  const file = completed.files.find(file => file.name === report)
+  const relativeFile = completed.files.find(file => file.name === 'document.pdf')
   assert.deepEqual((await getTurn(first)).files, completed.files)
-  assert.equal(file.name, report)
   assert.equal(file.size, 6)
   const download = await request(`/api/files/${file.id}`)
   assert.equal(download.body, 'saved\n')
   assert.match(download.headers.get('content-disposition'), /attachment; filename\*=UTF-8''/)
+  assert.equal((await request(`/api/files/${relativeFile.id}`)).body, '%PDF-1.7\n')
   console.log('Queue, workspace separation, summaries and artifact download passed')
 
   const stopping = await submit('stop')
