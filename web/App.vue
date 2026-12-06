@@ -131,6 +131,9 @@ watch(dark, value => {
   document.documentElement.dataset.theme = value ? 'dark' : 'light'
   localStorage.setItem('ackchat-theme', value ? 'dark' : 'light')
 }, { immediate: true })
+watch([modal, title], ([dialog, chatTitle]) => {
+  document.title = `AckChat - ${dialog === 'settings' ? '設定' : chatTitle}`
+}, { immediate: true })
 watch(efforts, list => {
   if (!list.includes(effort.value)) effort.value = 'default'
 })
