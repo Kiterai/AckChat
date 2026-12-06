@@ -31,6 +31,29 @@ OpenAI 以外の Responses API 互換サーバを使うときは、設定画面�
 
 接続ごとのログアウト・再ログインはモデルプロバイダ設定から行えます。接続設定と暗号化された資格情報はローカルの PostgreSQL に保存されます。接続を再起動後も使うには、データベースと `APP_KEY_FILE` の両方を保持してください。
 
+### Python実行・ファイル操作
+
+Python実行を使う場合は、CPU・メモリ・スワップ・PID の制限を適用できる Linux コンテナ用の Docker Engine への接続を有効にして起動します。
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d --build
+```
+
+Docker ソケットの場所やグループが異なる場合は `.env` の `ACKCHAT_DOCKER_SOCKET` と `ACKCHAT_DOCKER_GID` を設定します（既定は `/var/run/docker.sock` と GID `0`）。ソケットにアクセスできる AckChat サーバーは、その Docker Engine を管理できます。エージェントの隔離コンテナにはソケットやホストのディレクトリはマウントされません。
+
+設定のエージェント定義で「Python実行」を有効にすると、エージェントは応答中に Python とファイル操作を利用できます。対応モデルは作業領域の画像・PDFも読み込めます。一時作業領域は応答の終了時に破棄されます。「ファイル保存」で添付した成果物（1 ファイルあたり最大 8 MiB）は、応答のファイルカードからダウンロードできます。
+
+| `.env` の環境変数 | 既定値 |
+| --- | --- |
+| `ACKCHAT_SANDBOX_CPUS` | 1 コア |
+| `ACKCHAT_SANDBOX_MEMORY_MB` | 512 MB |
+| `ACKCHAT_SANDBOX_STORAGE_MB` | 2000 MB |
+| `ACKCHAT_SANDBOX_PIDS` | 8（プロセスとスレッドの合計） |
+| `ACKCHAT_SANDBOX_CONCURRENCY` | 4（空きが出るまで待機） |
+| `ACKCHAT_SANDBOX_IMAGE` | `python:3.13-slim-bookworm`（初回に取得。Python 3.13 以降が必要） |
+
+一時ストレージはメモリ上にあり、その使用量はコンテナのメモリ上限にも含まれます。
+
 ### その他の設定
 
 外部サービスでエージェントに Web 検索を使わせる場合は、設定画面の「Web検索サービス接続設定」で API キーを登録し、エージェント定義で「Web検索」を有効にして提供元を選びます。従来 `.env` に指定していた検索用の API キーも、設定画面から登録し直してください。「モデル組み込み」には検索サービスの API キーは不要ですが、モデル接続先が組み込み Web 検索に対応している必要があります。

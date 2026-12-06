@@ -1,0 +1,10 @@
+services:
+  app:
+    group_add:
+      - "${ACKCHAT_DOCKER_GID:-0}"
+    volumes:
+      - type: bind
+        source: ${ACKCHAT_DOCKER_SOCKET:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false

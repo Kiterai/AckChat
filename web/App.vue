@@ -36,6 +36,30 @@ const access = ref('none')
 const effortMenu = ref(null)
 const accessLabel = '過去の会話の参照'
 const accessNames = { none: 'なし', group: 'フォルダ内', all: '全て' }
+const sizeNumber = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 2 })
+const fileIcons = {
+  png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image',
+  zip: 'archive', tar: 'archive', gz: 'archive', '7z': 'archive',
+  txt: 'file-text', md: 'file-text', pdf: 'file-text', docx: 'file-text',
+  csv: 'file-text', xlsx: 'file-text', py: 'file-text', json: 'file-text',
+}
+
+function fileIcon(name) {
+  const extension = name.includes('.') ? name.split('.').at(-1).toLowerCase() : ''
+  return Object.hasOwn(fileIcons, extension) ? fileIcons[extension] : 'file'
+}
+
+function fileSize(bytes) {
+  const units = ['B', 'KB', 'MB', 'GB']
+  let value = bytes
+  let unit = 0
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000
+    unit++
+  }
+  return `${sizeNumber.format(value)} ${units[unit]}`
+}
+
 const modal = ref('')
 const settingsSection = ref('agents')
 const dataOperation = ref('')
@@ -836,10 +860,22 @@ onUnmounted(() => {
             <div :id="`assistant-${turn.id}`" class="answer">
               <template v-for="(part, index) in answerParts(turn)" :key="index">
                 <MessageMarkdown v-if="part.text" :text="part.text" :running="turn.state === 'running'" />
-                <p v-if="part.call" class="tool-call muted">{{ part.call.label }}{{ part.call.detail ? ` ${part.call.detail}` : '' }}</p>
+                <details v-if="part.call?.expansion != null" class="tool-call muted">
+                  <summary>{{ part.call.label }}{{ part.call.detail ? ` ${part.call.detail}` : '' }}</summary>
+                  <pre>{{ part.call.expansion }}</pre>
+                </details>
+                <p v-else-if="part.call" class="tool-call muted">{{ part.call.label }}{{ part.call.detail ? ` ${part.call.detail}` : '' }}</p>
               </template>
               <div v-if="turn.state === 'running'" class="typing" role="status" aria-label="回答生成中"><span>・</span><span>・</span><span>・</span></div>
               <p v-if="turn.error" class="error" role="alert">{{ turn.error }}</p>
+              <ul v-if="turn.files?.length" class="answer-files" aria-label="保存されたファイル">
+                <li v-for="file in turn.files" :key="file.id">
+                  <a :href="`/api/files/${file.id}`" :download="file.name">
+                    <Icon :name="fileIcon(file.name)" />
+                    <span><span class="file-name">{{ file.name }}</span><small class="muted">{{ fileSize(file.size) }}</small></span>
+                  </a>
+                </li>
+              </ul>
               <div class="metadata">
                 <Icon name="pen-nib" />
                 <span class="metadata-name" :title="turn.agent.name">{{ turn.agent.name }}</span>
@@ -951,6 +987,7 @@ onUnmounted(() => {
           <dt>システムプロンプト</dt><dd class="message-text">{{ detail.agent.system_prompt || '—' }}</dd>
           <dt>現在時刻の取得</dt><dd>{{ detail.agent.time_info ? '有効' : '無効' }}</dd>
           <dt>モデル情報の取得</dt><dd>{{ detail.agent.model_info ? '有効' : '無効' }}</dd>
+          <dt>Python実行</dt><dd>{{ detail.agent.python_enabled ? '有効' : '無効' }}</dd>
           <dt>Web検索</dt><dd>{{ detail.agent.web_search_enabled ? detail.agent.web_search_provider : '無効' }}</dd>
         </dl>
       </template>

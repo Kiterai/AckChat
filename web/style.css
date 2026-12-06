@@ -202,6 +202,15 @@ article { margin: .75rem 0 1.7rem; }
 .message-markdown [data-diagram] > img { display: block; }
 .versions, .metadata { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; color: var(--muted); font-size: .85rem; }
 .tool-call { margin: .4rem 0; font-size: .85rem; overflow-wrap: anywhere; }
+.tool-call summary { cursor: pointer; }
+.tool-call pre { overflow: auto; max-height: 24rem; background: var(--panel); padding: .55rem; }
+.answer-files { display: flex; flex-wrap: wrap; gap: .5rem; list-style: none; padding: 0; }
+.answer-files li { min-width: 0; max-width: 100%; }
+.answer-files a { display: flex; align-items: center; gap: .5rem; padding: .5rem .7rem;
+  border: 1px solid var(--line); border-radius: .45rem; text-decoration: none; color: var(--accent); }
+.answer-files svg { width: 1.4rem; height: 1.4rem; flex: none; }
+.answer-files a:hover .file-name { text-decoration: underline; }
+.answer-files small { display: block; }
 .versions button, .metadata button { background: transparent; border: 0; padding: .18rem .35rem; }
 .metadata { margin-top: .4rem; flex-wrap: nowrap; white-space: nowrap; }
 .metadata svg { width: 1em; height: 1em; }

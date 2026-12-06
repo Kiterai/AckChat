@@ -91,6 +91,8 @@ pub struct Agent {
     #[serde(default)]
     pub model_info: bool,
     #[serde(default)]
+    pub python_enabled: bool,
+    #[serde(default)]
     pub web_search_enabled: bool,
     #[serde(default = "default_web_search_provider")]
     pub web_search_provider: String,
@@ -175,8 +177,8 @@ pub async fn create_agent(State(app): State<App>, Json(agent): Json<Agent>) -> R
     agent.validate()?;
     sqlx::query(
         "INSERT INTO agents (id, name, backend, system_prompt, time_info, model_info,
-                             web_search_enabled, web_search_provider)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                              web_search_enabled, web_search_provider, python_enabled)
+                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(Uuid::new_v4())
     .bind(agent.name.trim())
@@ -186,6 +188,7 @@ pub async fn create_agent(State(app): State<App>, Json(agent): Json<Agent>) -> R
     .bind(agent.backend == "api" && agent.model_info)
     .bind(agent.backend == "api" && agent.web_search_enabled)
     .bind(agent.web_search_provider)
+    .bind(agent.backend == "api" && agent.python_enabled)
     .execute(&app.db)
     .await?;
     Ok(StatusCode::CREATED)
@@ -200,7 +203,8 @@ pub async fn update_agent(
     if sqlx::query(
         "UPDATE agents SET name = $2, backend = $3, system_prompt = $4,
                            time_info = $5, model_info = $6,
-                           web_search_enabled = $7, web_search_provider = $8 WHERE id = $1",
+                            web_search_enabled = $7, web_search_provider = $8,
+                            python_enabled = $9 WHERE id = $1",
     )
     .bind(id)
     .bind(agent.name.trim())
@@ -210,6 +214,7 @@ pub async fn update_agent(
     .bind(agent.backend == "api" && agent.model_info)
     .bind(agent.backend == "api" && agent.web_search_enabled)
     .bind(agent.web_search_provider)
+    .bind(agent.backend == "api" && agent.python_enabled)
     .execute(&app.db)
     .await?
     .rows_affected()

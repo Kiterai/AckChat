@@ -40,6 +40,8 @@ COPY migrations/ migrations/
 ENTRYPOINT ["node", "vector-benchmark.mjs"]
 CMD ["search"]
 
+FROM docker:28-cli AS docker-cli
+
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata default-jre-headless graphviz fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/* \
@@ -47,6 +49,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 ENV WEB_ROOT=/app/web LISTEN_ADDR=0.0.0.0:8080
 COPY --from=server /build/target/release/ackchat /usr/local/bin/ackchat
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=web /build/dist/ web/
 ADD --checksum=sha256:e620ae095a2ba0134d3c33fd5ae34ff01e785f3df1796c0898802b8761a033a8 \
     https://repo.maven.apache.org/maven2/net/sourceforge/plantuml/plantuml/1.2026.6/plantuml-1.2026.6.jar /opt/plantuml/plantuml.jar

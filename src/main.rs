@@ -8,6 +8,7 @@ mod library;
 mod search;
 mod vector_search;
 mod web_search;
+mod workspace;
 
 use axum::{
     Json, Router,
@@ -43,6 +44,7 @@ struct Services {
     embeddings: Option<vector_search::Embeddings>,
     active_turns: Mutex<HashMap<Uuid, Arc<Notify>>>,
     library_changes: watch::Sender<()>,
+    workspaces: workspace::Workspaces,
 }
 
 impl std::ops::Deref for App {
@@ -142,6 +144,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         embeddings: vector_search::Embeddings::from_env()?,
         active_turns: Mutex::default(),
         library_changes: watch::Sender::new(()),
+        workspaces: workspace::Workspaces::from_env()?,
     }));
     if let Some(embeddings) = app.embeddings.clone() {
         tokio::spawn(embeddings.index_history(app.db.clone()));
@@ -182,6 +185,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/turns", post(chat::send))
         .route("/turns/{id}/stream", get(chat::stream))
         .route("/turns/{id}/stop", post(chat::stop))
+        .route("/files/{id}", get(workspace::download))
         .route("/search", get(search::search))
         .route("/diagrams/plantuml", post(diagrams::plantuml))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_account));

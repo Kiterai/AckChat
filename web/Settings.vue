@@ -61,6 +61,7 @@ function openAgent(item) {
   error.value = ''
   agent.value = {
     id: null, name: '', backend: 'api', system_prompt: '', time_info: false, model_info: false,
+    python_enabled: false,
     web_search_enabled: false, web_search_provider: props.configuredSearch?.[0] ?? 'native', ...item,
   }
 }
@@ -85,10 +86,10 @@ async function action(operation) {
 
 function saveAgent() {
   action(async () => {
-    const { id, name, backend, system_prompt, time_info, model_info, web_search_enabled, web_search_provider } = agent.value
+    const { id, name, backend, system_prompt, time_info, model_info, python_enabled, web_search_enabled, web_search_provider } = agent.value
     await api(id ? `/agents/${id}` : '/agents', id ? 'PATCH' : 'POST', {
       name, backend, system_prompt: backend === 'api' ? system_prompt : '',
-      time_info, model_info, web_search_enabled, web_search_provider,
+      time_info, model_info, python_enabled, web_search_enabled, web_search_provider,
     })
     agent.value = null
     await props.reload()
@@ -250,6 +251,7 @@ async function importData(event) {
             </div>
             <label class="switch-row"><span>現在時刻の取得</span><input v-model="agent.time_info" type="checkbox" role="switch"></label>
             <label class="switch-row"><span>モデル情報の取得</span><input v-model="agent.model_info" type="checkbox" role="switch"></label>
+            <label class="switch-row"><span>Python実行</span><input v-model="agent.python_enabled" type="checkbox" role="switch"></label>
           </template>
           <div class="settings-actions">
             <button :disabled="busy">{{ agent.id ? '適用' : '+追加' }}</button>

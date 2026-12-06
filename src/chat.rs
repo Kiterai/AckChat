@@ -3,6 +3,7 @@ use crate::{
     config::{self, Agent, Connection},
     library,
     search::HistoryScope,
+    workspace::{self, Workspace},
 };
 use axum::{
     Json,
@@ -85,7 +86,8 @@ pub async fn history(State(app): State<App>, Path(id): Path<Uuid>) -> Result<Jso
     let turns: Vec<Value> = sqlx::query_scalar(
         "SELECT to_jsonb(t) || jsonb_build_object(
             'model_display_name', COALESCE(t.model_display_name, c.model_names ->> t.model, t.model),
-            'responded_at', COALESCE(t.responded_at, t.created_at + t.elapsed_ms * interval '1 millisecond'))
+            'responded_at', COALESCE(t.responded_at, t.created_at + t.elapsed_ms * interval '1 millisecond'),
+            'files', turn_file_list(t.id))
          FROM turns t LEFT JOIN connections c ON c.id = t.connection_id
          WHERE t.session_id = $1 ORDER BY t.ordinal",
     )
@@ -123,7 +125,7 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
     }
     refresh?;
     let agent: Agent = sqlx::query_as(
-        "SELECT name, backend, system_prompt, time_info, model_info, web_search_enabled, web_search_provider
+        "SELECT name, backend, system_prompt, time_info, model_info, web_search_enabled, web_search_provider, python_enabled
          FROM agents WHERE id = $1",
     )
     .bind(input.agent_id)
@@ -261,7 +263,7 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
     };
     let snapshot = json!({
         "id": input.agent_id, "name": agent.name, "backend": agent.backend, "system_prompt": agent.system_prompt,
-        "time_info": agent.time_info, "model_info": agent.model_info,
+        "time_info": agent.time_info, "model_info": agent.model_info, "python_enabled": agent.python_enabled,
         "web_search_enabled": agent.web_search_enabled, "web_search_provider": agent.web_search_provider
     });
     let model_display_name = connection
@@ -301,6 +303,7 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
     tokio::spawn(async move {
         let start = Instant::now();
         let mut output = TurnOutput::default();
+        let mut workspace = Workspace::default();
         let result = tokio::select! {
             biased;
             _ = active.stop.notified() => None,
@@ -312,8 +315,10 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
                 Some(&agent),
                 history_scope,
                 &mut output,
+                &mut workspace,
             ) => Some(result),
         };
+        workspace.finish().await;
         let stopped = result.is_none();
         let error = match &result {
             None => Some("ユーザにより応答が停止されました"),
@@ -389,6 +394,7 @@ impl Provider {
         agent: Option<&Agent>,
         history_scope: Option<HistoryScope>,
         output: &mut TurnOutput,
+        workspace: &mut Workspace,
     ) -> std::result::Result<(), String> {
         let anthropic = self.connection.kind == "anthropic";
         let web_search_key = match agent {
@@ -424,6 +430,9 @@ impl Provider {
             }
             tools
         });
+        if agent.is_some_and(|agent| agent.python_enabled) && turn.is_some() {
+            tools.extend(workspace_tools(anthropic));
+        }
         if history_scope.is_some() {
             tools.push(function_tool(
                 anthropic,
@@ -461,27 +470,51 @@ impl Provider {
             remaining_calls -= calls.len();
             let mut results = Vec::new();
             for (index, call) in calls {
-                let result = self
-                    .run_tool(agent, web_search_key.as_deref(), history_scope, call)
-                    .await;
+                let name = call["name"].as_str().unwrap_or_default();
+                let result = if let Some(id) = turn
+                    && agent.is_some_and(|agent| agent.python_enabled)
+                    && is_workspace_tool(name)
+                {
+                    workspace.run(&self.app, id, name, tool_input(call)).await
+                } else {
+                    self.run_tool(agent, web_search_key.as_deref(), history_scope, call)
+                        .await
+                };
                 if let Some(id) = turn
-                    && let Some(detail) = information_detail(call, &result)
                     && let Some(&position) = round.summary_positions.get(&index)
                 {
-                    output.tool_calls[position].detail = Some(detail.replace('\0', ""));
-                    self.save(id, output).await?;
+                    let summary = &mut output.tool_calls[position];
+                    if let Some(detail) = information_detail(call, &result) {
+                        summary.detail = Some(detail.replace('\0', ""));
+                        self.save(id, output).await?;
+                    } else if name == "file_edit"
+                        && let Some(diff) = result["diff"].as_str()
+                    {
+                        summary.expansion = Some(diff.replace('\0', ""));
+                        self.save(id, output).await?;
+                    }
                 }
+                let content = if name == "file_read" && result.get("media").is_some() {
+                    workspace::media(&result, anthropic)
+                        .unwrap_or_else(|| json!("{\"error\":\"Invalid media result\"}"))
+                } else {
+                    Value::String(result.to_string())
+                };
                 if anthropic {
                     let id = call["id"]
                         .as_str()
                         .ok_or("ツール呼び出し ID がありません")?;
-                    results.push(json!({ "type": "tool_result", "tool_use_id": id, "content": result.to_string(),
-                        "is_error": result.get("error").is_some() }));
+                    results.push(
+                        json!({ "type": "tool_result", "tool_use_id": id, "content": content,
+                        "is_error": result.get("error").is_some() }),
+                    );
                 } else {
                     let id = call["call_id"]
                         .as_str()
                         .ok_or("ツール呼び出し ID がありません")?;
-                    results.push(json!({ "type": "function_call_output", "call_id": id, "output": result.to_string() }));
+                    results.push(
+                        json!({ "type": "function_call_output", "call_id": id, "output": content }),
+                    );
                 }
             }
             if anthropic {
@@ -789,6 +822,7 @@ impl Provider {
             None,
             None,
             &mut output,
+            &mut Workspace::default(),
         )
         .await
         .ok()?;
@@ -811,6 +845,36 @@ fn function_tool(anthropic: bool, name: &str, description: &str, schema: Value) 
     } else {
         json!({ "type": "function", "name": name, "description": description, "parameters": schema })
     }
+}
+
+fn is_workspace_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "python_run" | "file_read" | "file_grep" | "file_glob" | "file_edit" | "file_save"
+    )
+}
+
+fn workspace_tools(anthropic: bool) -> Vec<Value> {
+    let path = json!({ "type": "string", "description": "Path relative to the workspace root" });
+    [
+        ("python_run", "Run Python in the isolated workspace with no network. The working directory is shared by tools in this response. Returns exit status and output.",
+            json!({ "code": { "type": "string" } }), json!(["code"])),
+        ("file_read", "Read UTF-8 text (up to 32 KiB), an image (PNG, JPEG, GIF or WebP) or a PDF (up to 1 MiB). Request image or PDF format only if you support that input.",
+            json!({ "path": path, "format": { "type": "string", "enum": ["text", "image", "pdf"] } }), json!(["path"])),
+        ("file_grep", "Search a UTF-8 file for a Python regular expression. Returns matching lines with line numbers.",
+            json!({ "path": path, "pattern": { "type": "string" } }), json!(["path", "pattern"])),
+        ("file_glob", "List matching workspace paths. Wildcards include ** for recursion.",
+            json!({ "path": { "type": "string", "description": "Relative glob pattern, e.g. **/*.csv" } }), json!(["path"])),
+        ("file_edit", "Create or overwrite a UTF-8 file with text, replace one exact occurrence of old with text, make directories, or delete a file or empty directory.",
+            json!({ "path": path, "action": { "type": "string", "enum": ["write", "replace", "mkdir", "delete"] },
+                "text": { "type": "string" }, "old": { "type": "string" } }), json!(["path", "action"])),
+        ("file_save", "Attach a workspace file (up to 8 MiB, any file type) to the current reply for the user to download.",
+            json!({ "path": path }), json!(["path"])),
+    ].into_iter().map(|(name, description, properties, required)| {
+        function_tool(anthropic, name, description, json!({
+            "type": "object", "properties": properties, "required": required, "additionalProperties": false
+        }))
+    }).collect()
 }
 
 fn web_search_tool(anthropic: bool, provider: &str) -> Value {
@@ -883,6 +947,8 @@ struct ToolSummary {
     label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expansion: Option<String>,
 }
 
 fn tool_summary(item: &Value, search_provider: Option<&str>) -> Option<(String, Option<String>)> {
@@ -929,9 +995,33 @@ fn tool_summary(item: &Value, search_provider: Option<&str>) -> Option<(String, 
         "get_current_time" => ("時刻取得:".to_owned(), None),
         "get_model_info" => ("モデル取得:".to_owned(), None),
         "search_conversation_history" => ("過去の会話を検索".to_owned(), None),
+        "python_run" => ("Python実行".to_owned(), None),
+        "file_read" => ("ファイル読込 read".to_owned(), workspace_path_detail(item)),
+        "file_grep" => ("ファイル読込 grep".to_owned(), workspace_path_detail(item)),
+        "file_glob" => ("ファイル検索 glob".to_owned(), workspace_path_detail(item)),
+        "file_edit" => {
+            let action = tool_input(item)["action"]
+                .as_str()
+                .filter(|action| matches!(*action, "write" | "replace" | "mkdir" | "delete"))
+                .map(|action| format!(" {action}"))
+                .unwrap_or_default();
+            (format!("ファイル編集{action}"), workspace_path_detail(item))
+        }
+        "file_save" => ("ファイル保存".to_owned(), workspace_path_detail(item)),
         _ => (name.replace('\0', ""), None),
     };
     Some(summary)
+}
+
+fn workspace_path_detail(item: &Value) -> Option<String> {
+    Some(
+        tool_input(item)["path"]
+            .as_str()?
+            .chars()
+            .filter(|&ch| ch != '\0')
+            .take(1024)
+            .collect(),
+    )
 }
 
 #[derive(Default)]
@@ -968,13 +1058,26 @@ impl ToolRound {
             let Some((label, detail)) = tool_summary(item, search_provider) else {
                 return false;
             };
+            let expansion = (item["name"] == "python_run")
+                .then(|| {
+                    let input = tool_input(item);
+                    let code = input["code"].as_str()?;
+                    (code.len() <= workspace::SCRIPT_LIMIT).then(|| code.replace('\0', ""))
+                })
+                .flatten();
             if let Some(&position) = self.summary_positions.get(&index) {
                 let summary = &mut output.tool_calls[position];
+                let mut changed = summary.label != label;
+                summary.label = label;
                 if detail.is_some() && summary.detail != detail {
                     summary.detail = detail;
-                    return true;
+                    changed = true;
                 }
-                return false;
+                if expansion.is_some() && summary.expansion != expansion {
+                    summary.expansion = expansion;
+                    changed = true;
+                }
+                return changed;
             }
             self.summary_positions
                 .insert(index, output.tool_calls.len());
@@ -982,6 +1085,7 @@ impl ToolRound {
                 offset: output.answer.encode_utf16().count(),
                 label,
                 detail,
+                expansion,
             });
             true
         };
@@ -1074,6 +1178,41 @@ impl ToolRound {
 #[cfg(test)]
 mod tool_tests {
     use super::*;
+
+    #[test]
+    fn workspace_summaries_update_when_streamed_arguments_arrive() {
+        let mut round = ToolRound::default();
+        let mut output = TurnOutput::default();
+        for (index, name, input) in [
+            (0, "python_run", json!({"code": "print('日本語')"})),
+            (
+                1,
+                "file_edit",
+                json!({"action": "replace", "path": "note.txt"}),
+            ),
+        ] {
+            for (event, arguments) in [
+                ("response.output_item.added", String::new()),
+                ("response.output_item.done", input.to_string()),
+            ] {
+                assert!(round.observe_summaries(
+                    event,
+                    &json!({
+                        "output_index": index,
+                        "item": {"type": "function_call", "name": name, "arguments": arguments},
+                    }),
+                    None,
+                    &mut output
+                ));
+            }
+        }
+        assert_eq!(
+            output.tool_calls[0].expansion.as_deref(),
+            Some("print('日本語')")
+        );
+        assert_eq!(output.tool_calls[1].label, "ファイル編集 replace");
+        assert_eq!(output.tool_calls[1].detail.as_deref(), Some("note.txt"));
+    }
 
     #[test]
     fn native_search_uses_the_model_provider_tool_instead_of_a_function() {
@@ -1227,7 +1366,7 @@ pub async fn stream(
                 let result: std::result::Result<Option<Value>, _> = sqlx::query_scalar(
                     "SELECT jsonb_build_object('answer', answer, 'tool_calls', tool_calls,
                                            'state', state, 'error', error, 'elapsed_ms', elapsed_ms,
-                                           'responded_at', responded_at)
+                                           'responded_at', responded_at, 'files', turn_file_list(id))
                  FROM turns WHERE id = $1",
                 )
                 .bind(id)
