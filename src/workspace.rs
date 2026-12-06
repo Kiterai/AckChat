@@ -22,6 +22,7 @@ const FILE_LIMIT: usize = 8 * 1024 * 1024;
 const MEDIA_LIMIT: usize = 1024 * 1024;
 const OUTPUT_LIMIT: u64 = 12 * 1024 * 1024;
 const EXEC_TIMEOUT: Duration = Duration::from_secs(30);
+const START_INTERRUPTED: &str = "Workspace container startup was interrupted";
 
 pub struct Workspaces {
     cpus: String,
@@ -147,25 +148,27 @@ struct Container {
     outcome: StartOutcome,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum StartOutcome {
-    Unavailable,
-    Failed,
+    Unavailable(&'static str),
+    Failed(&'static str),
     Running,
 }
 
 impl Container {
-    async fn ready(&mut self) -> bool {
+    async fn start_outcome(&mut self) -> StartOutcome {
         if let Some(starting) = &mut self.starting {
-            self.outcome = starting.await.unwrap_or(StartOutcome::Failed);
+            self.outcome = starting.await.unwrap_or_else(|error| {
+                eprintln!("workspace Docker startup task: {error}");
+                StartOutcome::Failed(START_INTERRUPTED)
+            });
             self.starting = None;
         }
-        self.outcome == StartOutcome::Running
+        self.outcome
     }
 
     async fn remove(mut self) {
-        self.ready().await;
-        if self.outcome == StartOutcome::Unavailable {
+        if matches!(self.start_outcome().await, StartOutcome::Unavailable(_)) {
             return;
         }
         // Retain the slot while removal is unconfirmed, including a daemon outage.
@@ -191,27 +194,78 @@ impl Container {
     }
 }
 
-async fn engine_supports_limits() -> bool {
-    let result = timeout(
-        Duration::from_secs(5),
-        docker().args(["info", "--format", "{{json .}}"]).output(),
-    )
-    .await;
-    let Ok(Ok(output)) = result else { return false };
+async fn check_engine() -> std::result::Result<(), &'static str> {
+    // Retry only the read-only check. A timed-out `docker run` may have created a container.
+    let info = || async {
+        docker()
+            .args(["info", "--format", "{{json .}}"])
+            .output()
+            .await
+    };
+    let result = match timeout(Duration::from_secs(5), info()).await {
+        Ok(result) => Ok(result),
+        Err(_) => {
+            eprintln!("workspace Docker info timed out; retrying once");
+            timeout(Duration::from_secs(10), info()).await
+        }
+    };
+    let output = match result {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => {
+            eprintln!("workspace Docker info: {error}");
+            return Err(if error.kind() == std::io::ErrorKind::NotFound {
+                "Docker CLI was not found on the AckChat server"
+            } else {
+                "Could not run Docker CLI on the AckChat server"
+            });
+        }
+        Err(_) => {
+            eprintln!("workspace Docker info timed out again");
+            return Err("Docker Engine did not respond to the workspace readiness check");
+        }
+    };
     if !output.status.success() {
         eprintln!(
             "workspace Docker info: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
-        return false;
+        return Err(
+            "AckChat could not connect to Docker Engine; check the Docker socket and server logs",
+        );
     }
-    let Ok(info) = serde_json::from_slice::<Value>(&output.stdout) else {
-        return false;
-    };
-    ["MemoryLimit", "SwapLimit", "PidsLimit"]
-        .into_iter()
-        .all(|name| info[name] == true)
-        && (info["CpuCfsQuota"] == true || info["CPUCfsQuota"] == true)
+    let info = serde_json::from_slice(&output.stdout).map_err(|error| {
+        eprintln!("workspace Docker info: invalid JSON: {error}");
+        "Docker CLI returned invalid engine information; check the AckChat server logs"
+    })?;
+    check_engine_info(&info).inspect_err(|error| eprintln!("workspace Docker info: {error}"))
+}
+
+fn check_engine_info(info: &Value) -> std::result::Result<(), &'static str> {
+    if info["OSType"] != "linux" {
+        return Err("Workspace containers require Docker Engine in Linux container mode");
+    }
+    for (name, error) in [
+        (
+            "MemoryLimit",
+            "Docker Engine cannot enforce workspace memory limits",
+        ),
+        (
+            "SwapLimit",
+            "Docker Engine cannot enforce workspace swap limits",
+        ),
+        (
+            "PidsLimit",
+            "Docker Engine cannot enforce workspace PID limits",
+        ),
+    ] {
+        if info[name] != true {
+            return Err(error);
+        }
+    }
+    if info["CpuCfsQuota"] != true && info["CPUCfsQuota"] != true {
+        return Err("Docker Engine cannot enforce workspace CPU limits");
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -272,11 +326,8 @@ impl Workspace {
             let name = format!("ackchat-{turn}-{}", Uuid::new_v4());
             let mut command = settings.docker_run(&name);
             let starting = tokio::spawn(async move {
-                if !engine_supports_limits().await {
-                    eprintln!(
-                        "workspace Docker engine is unavailable or cannot enforce resource limits"
-                    );
-                    return StartOutcome::Unavailable;
+                if let Err(error) = check_engine().await {
+                    return StartOutcome::Unavailable(error);
                 }
                 match timeout(Duration::from_secs(120), command.output()).await {
                     Ok(Ok(output)) if output.status.success() => StartOutcome::Running,
@@ -285,15 +336,21 @@ impl Workspace {
                             "workspace Docker start: {}",
                             String::from_utf8_lossy(&output.stderr).trim()
                         );
-                        StartOutcome::Failed
+                        StartOutcome::Failed(
+                            "Docker rejected workspace container startup; check the AckChat server logs",
+                        )
                     }
                     Ok(Err(error)) => {
                         eprintln!("workspace Docker start: {error}");
-                        StartOutcome::Failed
+                        StartOutcome::Failed(
+                            "Could not run the Docker container startup command; check the AckChat server logs",
+                        )
                     }
                     Err(_) => {
                         eprintln!("workspace Docker start timed out");
-                        StartOutcome::Failed
+                        StartOutcome::Failed(
+                            "Workspace container startup timed out; check Docker Engine and the workspace image",
+                        )
                     }
                 }
             });
@@ -301,14 +358,13 @@ impl Workspace {
                 name,
                 _slot: slot,
                 starting: Some(starting),
-                outcome: StartOutcome::Failed,
+                outcome: StartOutcome::Failed(START_INTERRUPTED),
             });
         }
         let container = self.container.as_mut().unwrap();
-        let result = if container.ready().await {
-            execute(&container.name, name, &bytes).await
-        } else {
-            Err("Could not start the workspace container")
+        let result = match container.start_outcome().await {
+            StartOutcome::Running => execute(&container.name, name, &bytes).await,
+            StartOutcome::Unavailable(error) | StartOutcome::Failed(error) => Err(error),
         };
         if result.is_err() {
             self.failed = true;
@@ -441,6 +497,37 @@ pub async fn download(State(app): State<App>, Path(id): Path<Uuid>) -> Result<im
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_engine_requires_linux_and_each_resource_limit() {
+        let mut info = json!({
+            "OSType": "linux",
+            "MemoryLimit": true,
+            "SwapLimit": true,
+            "PidsLimit": true,
+            "CPUCfsQuota": true,
+        });
+        assert_eq!(check_engine_info(&info), Ok(()));
+
+        for (key, expected) in [
+            ("OSType", "Linux"),
+            ("MemoryLimit", "memory"),
+            ("SwapLimit", "swap"),
+            ("PidsLimit", "PID"),
+            ("CPUCfsQuota", "CPU"),
+        ] {
+            let mut unsupported = info.clone();
+            unsupported.as_object_mut().unwrap().remove(key);
+            assert!(
+                check_engine_info(&unsupported)
+                    .unwrap_err()
+                    .contains(expected)
+            );
+        }
+        info["CPUCfsQuota"] = false.into();
+        info["CpuCfsQuota"] = true.into();
+        assert_eq!(check_engine_info(&info), Ok(()));
+    }
 
     #[test]
     fn media_results_use_the_provider_content_format() {
