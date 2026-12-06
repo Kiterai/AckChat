@@ -199,8 +199,13 @@ async function mockCompletions(body, response) {
   const send = (delta, finish_reason = null) => {
     response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\r\n\r\n`)
   }
-  response.writeHead(200, { 'Content-Type': 'text/event-stream' })
   const last = body.messages.at(-1)
+  if (last.role === 'tool' && body.messages.at(-2).reasoning_content !== 'モデル情報を確認する') {
+    response.writeHead(400, { 'Content-Type': 'application/json' })
+      .end(JSON.stringify({ error: { message: 'Missing or incorrect reasoning_content' } }))
+    return
+  }
+  response.writeHead(200, { 'Content-Type': 'text/event-stream' })
   if (body.max_completion_tokens) {
     assert.equal(last.role, 'user')
     fallbackPaths.push('title')
@@ -210,6 +215,8 @@ async function mockCompletions(body, response) {
     assert.equal(body.messages[0].content, 'Compose の検証')
     assert.ok(body.tools.some(tool => tool.function?.name === 'get_model_info'))
     fallbackPaths.push('chat')
+    send({ reasoning_content: 'モデル情報を' })
+    send({ reasoning_content: '確認する' })
     send({ tool_calls: [{ index: 0, id: 'call_model', type: 'function', function: { name: 'get_model_info', arguments: '{' } }] })
     send({ tool_calls: [{ index: 0, function: { arguments: '}' } }] })
     send({}, 'tool_calls')

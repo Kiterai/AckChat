@@ -48,12 +48,16 @@ fn chat_messages(items: &[Value], instructions: &str) -> Vec<Value> {
         messages.push(json!({ "role": "system", "content": instructions }));
     }
     let mut assistant_text = String::new();
+    let mut reasoning_content = None;
     let mut calls = Vec::new();
     let mut media = Vec::new();
     for item in items {
         match item["type"].as_str() {
             Some("message") if item["role"] == "assistant" => {
                 flush_media(&mut messages, &mut media);
+                if let Some(reasoning) = item["reasoning_content"].as_str() {
+                    reasoning_content = Some(reasoning);
+                }
                 if let Some(parts) = item["content"].as_array() {
                     for part in parts {
                         if let Some(text) =
@@ -72,7 +76,12 @@ fn chat_messages(items: &[Value], instructions: &str) -> Vec<Value> {
                 }));
             }
             Some("function_call_output") => {
-                flush_assistant(&mut messages, &mut assistant_text, &mut calls);
+                flush_assistant(
+                    &mut messages,
+                    &mut assistant_text,
+                    &mut reasoning_content,
+                    &mut calls,
+                );
                 let content = if let Some(parts) = item["output"].as_array() {
                     media.extend(parts.iter().filter_map(media_part));
                     "The file content is attached in the following user message."
@@ -84,24 +93,43 @@ fn chat_messages(items: &[Value], instructions: &str) -> Vec<Value> {
                 );
             }
             None if item["role"].is_string() => {
-                flush_assistant(&mut messages, &mut assistant_text, &mut calls);
+                flush_assistant(
+                    &mut messages,
+                    &mut assistant_text,
+                    &mut reasoning_content,
+                    &mut calls,
+                );
                 flush_media(&mut messages, &mut media);
                 messages.push(item.clone());
             }
             _ => (),
         }
     }
-    flush_assistant(&mut messages, &mut assistant_text, &mut calls);
+    flush_assistant(
+        &mut messages,
+        &mut assistant_text,
+        &mut reasoning_content,
+        &mut calls,
+    );
     flush_media(&mut messages, &mut media);
     messages
 }
 
-fn flush_assistant(messages: &mut Vec<Value>, text: &mut String, calls: &mut Vec<Value>) {
+fn flush_assistant(
+    messages: &mut Vec<Value>,
+    text: &mut String,
+    reasoning_content: &mut Option<&str>,
+    calls: &mut Vec<Value>,
+) {
+    let reasoning_content = reasoning_content.take();
     if !text.is_empty() || !calls.is_empty() {
         let content = (!text.is_empty()).then(|| std::mem::take(text));
         let mut message = json!({ "role": "assistant", "content": content });
         if !calls.is_empty() {
             message["tool_calls"] = json!(std::mem::take(calls));
+            if let Some(reasoning) = reasoning_content {
+                message["reasoning_content"] = json!(reasoning);
+            }
         }
         messages.push(message);
     }
@@ -128,6 +156,7 @@ fn media_part(part: &Value) -> Option<Value> {
 #[derive(Default)]
 pub(super) struct Stream {
     positions: HashMap<u64, usize>,
+    reasoning_content: Option<String>,
 }
 
 impl Stream {
@@ -139,6 +168,12 @@ impl Stream {
         search_provider: Option<&str>,
         output: &mut TurnOutput,
     ) -> Result<bool, &'static str> {
+        if let Some(part) = delta["reasoning_content"].as_str() {
+            round.bytes += part.len();
+            self.reasoning_content
+                .get_or_insert_with(String::new)
+                .push_str(part);
+        }
         let Some(calls) = delta["tool_calls"].as_array() else {
             return Ok(false);
         };
@@ -204,12 +239,17 @@ impl Stream {
                 return Err("モデルが無効なツール呼び出しを返しました");
             }
         }
-        if !answer.is_empty() {
+        if !answer.is_empty() || self.reasoning_content.is_some() {
             // Append so existing summary positions still point to their function calls.
-            round.items.push(json!({
+            let mut message = json!({
                 "type": "message", "role": "assistant",
                 "content": [{ "type": "output_text", "text": answer }]
-            }));
+            });
+            // Some thinking models require this field when continuing a tool call.
+            if let Some(reasoning) = self.reasoning_content {
+                message["reasoning_content"] = json!(reasoning);
+            }
+            round.items.push(message);
         }
         Ok(())
     }
@@ -305,5 +345,57 @@ mod tests {
         assert_eq!(output.tool_calls.len(), 2);
         assert_eq!(output.tool_calls[0].detail.as_deref(), Some("note.txt"));
         assert_eq!(output.tool_calls[0].offset, 0);
+    }
+
+    #[test]
+    fn replays_reasoning_content_with_the_tool_call() {
+        let tools = [json!({"type": "function", "name": "get_model_info"})];
+        for parts in [["モデル", "を確認"], ["", ""]] {
+            let mut stream = Stream::default();
+            let mut round = ToolRound::default();
+            let mut output = TurnOutput::default();
+            for part in parts {
+                stream
+                    .observe(
+                        &json!({"reasoning_content": part}),
+                        &tools,
+                        &mut round,
+                        None,
+                        &mut output,
+                    )
+                    .unwrap();
+            }
+            stream
+                .observe(
+                    &json!({"tool_calls": [{
+                        "index": 0, "id": "call_info",
+                        "function": {"name": "get_model_info", "arguments": "{}"}
+                    }]}),
+                    &tools,
+                    &mut round,
+                    None,
+                    &mut output,
+                )
+                .unwrap();
+            assert!(output.answer.is_empty());
+            stream.finish(&mut round, &tools, &output.answer).unwrap();
+
+            let mut items = round.items;
+            items.push(json!({
+                "type": "function_call_output", "call_id": "call_info", "output": "{}"
+            }));
+            let body = request_body("test-model", &items, "", &tools, None, false);
+            assert_eq!(
+                body["messages"][0],
+                json!({
+                    "role": "assistant", "content": null, "reasoning_content": parts.concat(),
+                    "tool_calls": [{
+                        "type": "function", "id": "call_info",
+                        "function": {"name": "get_model_info", "arguments": "{}"}
+                    }]
+                })
+            );
+            assert_eq!(body["messages"][1]["tool_call_id"], "call_info");
+        }
     }
 }
