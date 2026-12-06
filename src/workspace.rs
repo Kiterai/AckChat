@@ -1,4 +1,4 @@
-use crate::{App, Error, Result};
+use crate::{App, Error, Result, config::env_value};
 use axum::{
     extract::{Path, State},
     http::{StatusCode, header},
@@ -6,7 +6,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::{env, process::Stdio, sync::Arc, time::Duration};
+use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -31,23 +31,6 @@ pub struct Workspaces {
     pids: String,
     image: String,
     slots: Arc<Semaphore>,
-}
-
-fn env_value<T: std::str::FromStr>(
-    name: &'static str,
-    default: T,
-    valid: impl FnOnce(&T) -> bool,
-) -> std::result::Result<T, String> {
-    let value = match env::var(name) {
-        Ok(text) => text.parse().map_err(|_| format!("{name} の値が無効です"))?,
-        Err(env::VarError::NotPresent) => default,
-        Err(_) => return Err(format!("{name} の値が無効です")),
-    };
-    if valid(&value) {
-        Ok(value)
-    } else {
-        Err(format!("{name} の値が範囲外です"))
-    }
 }
 
 impl Workspaces {

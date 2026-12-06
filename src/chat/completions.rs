@@ -1,4 +1,4 @@
-use super::{TOOL_CALL_LIMIT, ToolRound, TurnOutput};
+use super::{ToolRound, TurnOutput};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -198,12 +198,10 @@ impl Stream {
                 return Err("ツール呼び出しの位置がありません");
             };
             if position == next_position {
-                round.items.push(
-                    json!({ "type": "function_call", "call_id": "", "name": "", "arguments": "" }),
-                );
-            }
-            if round.items.len() > TOOL_CALL_LIMIT {
-                return Err("ツール呼び出しの上限を超えました");
+                let item =
+                    json!({ "type": "function_call", "call_id": "", "name": "", "arguments": "" });
+                round.bytes += item.to_string().len();
+                round.items.push(item);
             }
             let item = &mut round.items[position];
             for (field, value) in [

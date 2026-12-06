@@ -15,11 +15,28 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use std::{
     collections::{BTreeMap, HashSet},
-    fs,
+    env, fs,
     io::{self, Write},
     time::Duration,
 };
 use uuid::Uuid;
+
+pub fn env_value<T: std::str::FromStr>(
+    name: &'static str,
+    default: T,
+    valid: impl FnOnce(&T) -> bool,
+) -> std::result::Result<T, String> {
+    let value = match env::var(name) {
+        Ok(text) => text.parse().map_err(|_| format!("{name} の値が無効です"))?,
+        Err(env::VarError::NotPresent) => default,
+        Err(_) => return Err(format!("{name} の値が無効です")),
+    };
+    if valid(&value) {
+        Ok(value)
+    } else {
+        Err(format!("{name} の値が範囲外です"))
+    }
+}
 
 pub fn load_cipher(path: &str) -> io::Result<XChaCha20Poly1305> {
     let key = match fs::read(path) {

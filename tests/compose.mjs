@@ -14,6 +14,7 @@ const responseText = '途中の回答 完了'
 const stopPrompt = '応答を停止するリクエスト'
 const stoppedText = '停止前の回答'
 const fallbackPrompt = 'Chat Completions での応答を確認する'
+const toolLimitsPrompt = 'ツールの同時実行数と複数ラウンドを確認する'
 const toolHistoryPrompts = {
   call: '履歴に残すツールを実行',
   recent: '直近のTool Callを再現',
@@ -28,6 +29,8 @@ const fallbackPaths = []
 let modelRequests = 0
 let cookie
 let stoppedStream
+let activeToolQueries = 0
+let peakToolQueries = 0
 
 async function request(path, { method = 'GET', body, status = 200, writeHeader = true } = {}) {
   const headers = {}
@@ -125,8 +128,16 @@ async function mockResponses(request, response) {
   if (request.url === '/embed') {
     assert.equal(request.method, 'POST')
     const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)).toString('utf8'))
+    const toolQuery = body.inputs[0].startsWith('query: 同時実行の確認 ')
+    if (toolQuery) {
+      activeToolQueries++
+      peakToolQueries = Math.max(peakToolQueries, activeToolQueries)
+      await delay(300)
+      activeToolQueries--
+    }
     const vectors = body.inputs.map(input => {
-      if (input.startsWith('query: ')) assert.equal(input, 'query: 会話の返答')
+      if (toolQuery) assert.match(input, /^query: 同時実行の確認 \d+$/)
+      else if (input.startsWith('query: ')) assert.equal(input, 'query: 会話の返答')
       else assert.match(input, /^passage: /)
       assert.notEqual(input, 'passage: 途中の回答')
       const vector = Array(384).fill(0)
@@ -159,6 +170,10 @@ async function mockResponses(request, response) {
   assert.equal(body.store, false)
   assert.equal(body.stream, true)
   requests.push(body)
+  if (!body.max_output_tokens && body.input.some(message => message.content === toolLimitsPrompt)) {
+    response.writeHead(404).end()
+    return
+  }
   if (body.input.some(message => message.content === fallbackPrompt)) {
     fallbackPaths.push('responses')
     response.writeHead(404).end()
@@ -223,10 +238,38 @@ async function mockResponses(request, response) {
 async function mockCompletions(body, response) {
   assert.equal(body.stream, true)
   assert.equal(body.model, 'verification-model')
-  assert.equal(body.messages.at(1).content, fallbackPrompt)
   const send = (delta, finish_reason = null) => {
     response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\r\n\r\n`)
   }
+  if (body.messages.at(1).content === toolLimitsPrompt) {
+    const results = body.messages.filter(message => message.role === 'tool')
+    assert.deepEqual(results.map(message => message.tool_call_id), results.map((_, i) => `verify_call_${i}`))
+    for (const [i, result] of results.entries()) {
+      const output = JSON.parse(result.content)
+      if (i < 9) assert.ok(Array.isArray(output.results))
+      else assert.equal(output.model_id, body.model)
+    }
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    if (results.length < 17) {
+      const calls = results.length === 0
+        ? Array.from({ length: 9 }, (_, i) => ({
+          index: i, id: `verify_call_${i}`,
+          function: { name: 'search_conversation_history', arguments: JSON.stringify({ query: `同時実行の確認 ${i}` }) },
+        }))
+        : [{
+          index: 0, id: `verify_call_${results.length}`,
+          function: { name: 'get_model_info', arguments: '{}' },
+        }]
+      send({ tool_calls: calls }, 'tool_calls')
+    } else {
+      send({ content: '途中の回答' })
+      await delay(900)
+      send({ content: ' 完了' }, 'stop')
+    }
+    response.end('data: [DONE]\r\n\r\n')
+    return
+  }
+  assert.equal(body.messages.at(1).content, fallbackPrompt)
   const extra_content = { google: { thought_signature: 'mock-signature' } }
   const last = body.messages.at(-1)
   const toolMessage = body.messages.at(-2)
@@ -489,6 +532,9 @@ async function verifyChat() {
   await libraryWithSummary(fallback.session_id)
   assert.deepEqual(fallbackPaths, ['responses', 'chat', 'continuation', 'responses', 'title'])
   await request(`/api/sessions/${fallback.session_id}`, { method: 'DELETE', status: 204 })
+  const toolLimits = await submit(settings, toolLimitsPrompt, null, null, 'done', null, 'all')
+  assert.equal(peakToolQueries, 8, 'the ninth call waits for one of the eight running calls')
+  await request(`/api/sessions/${toolLimits.session_id}`, { method: 'DELETE', status: 204 })
   await verifyToolHistory(settings)
   await verifyData()
   await verifyStop(settings)

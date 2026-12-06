@@ -45,6 +45,7 @@ struct Services {
     active_turns: Mutex<HashMap<Uuid, Arc<Notify>>>,
     library_changes: watch::Sender<()>,
     workspaces: workspace::Workspaces,
+    tool_call_limits: chat::ToolCallLimits,
 }
 
 impl std::ops::Deref for App {
@@ -145,6 +146,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         active_turns: Mutex::default(),
         library_changes: watch::Sender::new(()),
         workspaces: workspace::Workspaces::from_env()?,
+        tool_call_limits: chat::ToolCallLimits::from_env()?,
     }));
     if let Some(embeddings) = app.embeddings.clone() {
         tokio::spawn(embeddings.index_history(app.db.clone()));

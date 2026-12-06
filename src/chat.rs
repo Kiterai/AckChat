@@ -11,6 +11,10 @@ use axum::{
     http::StatusCode,
     response::sse::{Event, KeepAlive, Sse},
 };
+use futures_util::{
+    StreamExt,
+    stream::{self, FuturesUnordered},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -19,13 +23,29 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use uuid::Uuid;
 
 mod completions;
 mod tool_history;
 
-const TOOL_CALL_LIMIT: usize = 8;
+pub struct ToolCallLimits {
+    concurrency: usize,
+    total: Option<usize>,
+}
+
+impl ToolCallLimits {
+    pub fn from_env() -> std::result::Result<Self, String> {
+        let concurrency = config::env_value("ACKCHAT_TOOL_CALL_CONCURRENCY", 8_usize, |n| {
+            (1..=Semaphore::MAX_PERMITS).contains(n)
+        })?;
+        let total = config::env_value("ACKCHAT_TOOL_CALL_LIMIT", 0_usize, |_| true)?;
+        Ok(Self {
+            concurrency,
+            total: (total != 0).then_some(total),
+        })
+    }
+}
 
 #[derive(Deserialize)]
 pub struct Send {
@@ -461,8 +481,12 @@ impl Provider {
         let mut messages = context.messages(format);
         let mut turn_start = messages.len();
         let mut had_tools = false;
-        let mut remaining_calls = TOOL_CALL_LIMIT;
-        for request in 1..=TOOL_CALL_LIMIT {
+        let limits = &self.app.tool_call_limits;
+        let slots = &Semaphore::new(limits.concurrency);
+        let mut remaining_calls = limits.total;
+        let web_search_key = web_search_key.as_deref();
+        let tool_history_path = tool_history_path.as_deref();
+        loop {
             let answer_start = output.answer.len();
             let mut round = self
                 .stream_round(
@@ -519,28 +543,59 @@ impl Provider {
                 return Ok(());
             }
             had_tools |= !calls.is_empty() || round.paused;
-            if calls.len() > remaining_calls || request == TOOL_CALL_LIMIT {
-                return Err("ツール呼び出しの上限を超えました".into());
+            if let Some(remaining) = &mut remaining_calls {
+                *remaining = remaining
+                    .checked_sub(calls.len())
+                    .ok_or("ツール呼び出しの累計実行数の上限を超えました")?;
             }
-            remaining_calls -= calls.len();
+            let workspace_turn = turn.filter(|_| agent.is_some_and(|agent| agent.python_enabled));
+            let (workspace_calls, other_calls): (Vec<_>, Vec<_>) =
+                calls.into_iter().partition(|(_, call)| {
+                    workspace_turn.is_some() && call["name"].as_str().is_some_and(is_workspace_tool)
+                });
+            // Calls that share the workspace can depend on each other's changes.
+            let workspace_calls = stream::unfold(
+                (workspace_calls.into_iter(), &mut *workspace),
+                |(mut calls, workspace)| async move {
+                    let (index, call) = calls.next()?;
+                    let _slot = slots
+                        .acquire()
+                        .await
+                        .expect("turn tool slots are never closed");
+                    let result = workspace
+                        .run(
+                            &self.app,
+                            workspace_turn.expect("workspace calls require a turn"),
+                            call["name"].as_str().unwrap_or_default(),
+                            tool_input(call),
+                        )
+                        .await;
+                    Some(((index, call, result), (calls, workspace)))
+                },
+            );
+            let pending_other = FuturesUnordered::new();
+            for (index, call) in other_calls {
+                pending_other.push(async move {
+                    let _slot = slots
+                        .acquire()
+                        .await
+                        .expect("turn tool slots are never closed");
+                    let result = self
+                        .run_tool(
+                            agent,
+                            web_search_key,
+                            history_scope,
+                            tool_history_path,
+                            call,
+                        )
+                        .await;
+                    (index, call, result)
+                });
+            }
+            let mut pending = Box::pin(stream::select(workspace_calls, pending_other));
             let mut results = Vec::new();
-            for (index, call) in calls {
+            while let Some((index, call, mut result)) = pending.next().await {
                 let name = call["name"].as_str().unwrap_or_default();
-                let mut result = if let Some(id) = turn
-                    && agent.is_some_and(|agent| agent.python_enabled)
-                    && is_workspace_tool(name)
-                {
-                    workspace.run(&self.app, id, name, tool_input(call)).await
-                } else {
-                    self.run_tool(
-                        agent,
-                        web_search_key.as_deref(),
-                        history_scope,
-                        tool_history_path.as_deref(),
-                        call,
-                    )
-                    .await
-                };
                 let media = if matches!(name, "file_read" | tool_history::READ)
                     && result.get("media").is_some()
                 {
@@ -568,22 +623,29 @@ impl Provider {
                     let id = call["id"]
                         .as_str()
                         .ok_or("ツール呼び出し ID がありません")?;
-                    results.push(
+                    results.push((
+                        index,
                         json!({ "type": "tool_result", "tool_use_id": id, "content": content,
                         "is_error": result.get("error").is_some() }),
-                    );
+                    ));
                 } else {
                     let id = call["call_id"]
                         .as_str()
                         .ok_or("ツール呼び出し ID がありません")?;
-                    results.push(
+                    results.push((
+                        index,
                         json!({ "type": "function_call_output", "call_id": id, "output": content }),
-                    );
+                    ));
                 }
             }
-            round.append_to(&mut messages, results, anthropic);
+            drop(pending);
+            results.sort_unstable_by_key(|(index, _)| *index);
+            round.append_to(
+                &mut messages,
+                results.into_iter().map(|(_, result)| result).collect(),
+                anthropic,
+            );
         }
-        Err("ツール呼び出しの上限を超えました".into())
     }
 
     async fn run_tool(
