@@ -1,2 +1,0 @@
-# Kept for compatibility with existing commands. The socket is mounted by docker-compose.yml.
-services: {}
