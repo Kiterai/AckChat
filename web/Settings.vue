@@ -221,15 +221,17 @@ async function importData(event) {
         <h4>OpenAI OAuth</h4>
         <button disabled>Sign in with ChatGPT</button>
         <h4>Anthropic</h4>
-        <form class="connection-inline" @submit.prevent="saveConnection('anthropic', anthropic)">
-          <input v-model="anthropic.key" type="password" placeholder="APIキー" aria-label="Anthropic APIキー" required>
+        <form class="connection-inline" autocomplete="off" @submit.prevent="saveConnection('anthropic', anthropic)">
+          <input v-model="anthropic.key" class="api-key-input" type="text" placeholder="APIキー"
+            aria-label="Anthropic APIキー" autocapitalize="off" spellcheck="false" required>
           <button :disabled="busy">+追加</button>
         </form>
         <h4>OpenAI互換API</h4>
-        <form @submit.prevent="saveConnection('responses', compatibility)">
+        <form autocomplete="off" @submit.prevent="saveConnection('responses', compatibility)">
           <input v-model="compatibility.base" type="url" placeholder="base URL" aria-label="base URL" required>
           <div class="connection-inline">
-            <input v-model="compatibility.key" type="password" placeholder="APIキー" aria-label="OpenAI互換APIキー" required>
+            <input v-model="compatibility.key" class="api-key-input" type="text" placeholder="APIキー"
+              aria-label="OpenAI互換APIキー" autocapitalize="off" spellcheck="false" required>
             <button :disabled="busy">+追加</button>
           </div>
         </form>
@@ -245,9 +247,9 @@ async function importData(event) {
       <template v-else-if="section === 'web-search'">
         <template v-for="(name, id) in externalSearchProviders" :key="id">
           <h4>{{ name }} <small v-if="configuredSearch?.includes(id)" class="muted">設定済み</small></h4>
-          <form class="connection-inline" @submit.prevent="saveSearchKey(id)">
-            <input v-model="searchKeys[id]" type="password" placeholder="APIキー"
-              :aria-label="`${name} APIキー`" autocomplete="off" maxlength="4096" required>
+          <form class="connection-inline" autocomplete="off" @submit.prevent="saveSearchKey(id)">
+            <input v-model="searchKeys[id]" class="api-key-input" type="text" placeholder="APIキー"
+              :aria-label="`${name} APIキー`" autocapitalize="off" spellcheck="false" maxlength="4096" required>
             <button :disabled="busy || !searchKeys[id]?.trim()">設定</button>
           </form>
         </template>

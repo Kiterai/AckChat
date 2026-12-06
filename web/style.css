@@ -272,6 +272,8 @@ dialog::backdrop { background: rgb(0 0 0 / .38); }
 .connections { padding: 0; margin-bottom: 1rem; }
 .connections li { display: flex; align-items: center; justify-content: space-between; gap: .65rem; padding: .4rem; overflow-wrap: anywhere; }
 .connection-inline { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .65rem; }
+/* Mask API keys without marking the fields as login passwords. */
+.api-key-input { -webkit-text-security: disc; }
 .settings-actions { display: flex; justify-content: flex-end; gap: .5rem; }
 .settings-actions button { font-size: .85rem; padding: .25rem .5rem; }
 .settings-actions .danger { color: var(--error); }
