@@ -25,7 +25,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
 
@@ -42,6 +42,7 @@ struct Services {
     password_workers: Arc<tokio::sync::Semaphore>,
     embeddings: Option<vector_search::Embeddings>,
     active_turns: Mutex<HashMap<Uuid, Arc<Notify>>>,
+    library_changes: watch::Sender<()>,
 }
 
 impl std::ops::Deref for App {
@@ -140,6 +141,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         password_workers: Arc::new(tokio::sync::Semaphore::new(2)),
         embeddings: vector_search::Embeddings::from_env()?,
         active_turns: Mutex::default(),
+        library_changes: watch::Sender::new(()),
     }));
     if let Some(embeddings) = app.embeddings.clone() {
         tokio::spawn(embeddings.index_history(app.db.clone()));
@@ -148,6 +150,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/account", get(auth::account).patch(auth::update))
         .route("/logout", post(auth::logout))
         .route("/library", get(library::list))
+        .route("/library/stream", get(library::stream))
         .route("/data/export", get(data::export))
         .route(
             "/data/import/{source}",

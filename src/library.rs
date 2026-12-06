@@ -3,10 +3,13 @@ use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
+    response::sse::{Event, KeepAlive, Sse},
 };
+use futures_util::{Stream, stream::unfold};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
+use std::convert::Infallible;
 use uuid::Uuid;
 
 pub async fn list(State(app): State<App>) -> Result<Json<Value>> {
@@ -20,6 +23,19 @@ pub async fn list(State(app): State<App>) -> Result<Json<Value>> {
     .fetch_all(&app.db)
     .await?;
     Ok(Json(json!(items)))
+}
+
+pub async fn stream(
+    State(app): State<App>,
+) -> Sse<impl Stream<Item = std::result::Result<Event, Infallible>>> {
+    let mut changes = app.library_changes.subscribe();
+    // Refresh the list on every connection, including reconnects after missed updates.
+    changes.mark_changed();
+    let events = unfold(changes, |mut changes| async move {
+        changes.changed().await.ok()?;
+        Some((Ok(Event::default().data("changed")), changes))
+    });
+    Sse::new(events).keep_alive(KeepAlive::default())
 }
 
 // One ordering transaction at a time, including first sends that create a session.
@@ -62,6 +78,7 @@ pub async fn create_group(State(app): State<App>) -> Result<StatusCode> {
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    app.library_changes.send_replace(());
     Ok(StatusCode::CREATED)
 }
 
@@ -85,6 +102,7 @@ async fn rename(app: &App, id: Uuid, name: &str, query: &str) -> Result<StatusCo
     {
         return Err(Error::missing());
     }
+    app.library_changes.send_replace(());
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -136,6 +154,7 @@ pub async fn remove_group(State(app): State<App>, Path(id): Path<Uuid>) -> Resul
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    app.library_changes.send_replace(());
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -147,6 +166,7 @@ pub async fn remove_session(State(app): State<App>, Path(id): Path<Uuid>) -> Res
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    app.library_changes.send_replace(());
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -184,6 +204,9 @@ pub async fn pin(State(app): State<App>, Json(input): Json<Pin>) -> Result<Statu
         .await?;
     }
     tx.commit().await?;
+    if pinned != input.pinned {
+        app.library_changes.send_replace(());
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -256,5 +279,6 @@ pub async fn reorder(State(app): State<App>, Json(input): Json<Move>) -> Result<
                 .bind(&ids).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    app.library_changes.send_replace(());
     Ok(StatusCode::NO_CONTENT)
 }

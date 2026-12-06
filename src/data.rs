@@ -111,6 +111,9 @@ pub async fn import(
         imported += 1;
     }
     tx.commit().await?;
+    if imported > 0 {
+        app.library_changes.send_replace(());
+    }
     Ok(Json(
         json!({ "imported": imported, "duplicates": duplicates, "unsupported": unsupported }),
     ))

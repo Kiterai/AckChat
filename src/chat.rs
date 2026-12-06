@@ -278,6 +278,9 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
     // Register before the running row becomes visible to other requests.
     let active = ActiveTurn::register(app.clone(), input.id);
     tx.commit().await?;
+    if input.session_id.is_none() {
+        app.library_changes.send_replace(());
+    }
 
     let mut messages = Vec::new();
     for (prompt, answer) in path {
@@ -342,7 +345,7 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
             } else {
                 None
             };
-            if let Err(error) = sqlx::query(
+            match sqlx::query(
                 "UPDATE sessions SET name = COALESCE($2, name), title_pending = false
                  WHERE id = $1 AND title_pending AND NOT manual_name",
             )
@@ -351,7 +354,11 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
             .execute(&provider.app.db)
             .await
             {
-                eprintln!("session title: {error}");
+                Ok(result) if result.rows_affected() > 0 => {
+                    provider.app.library_changes.send_replace(());
+                }
+                Ok(_) => (),
+                Err(error) => eprintln!("session title: {error}"),
             }
         }
     });

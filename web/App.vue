@@ -140,10 +140,27 @@ watch(efforts, list => {
 watch(availableAccess, list => {
   if (!list.includes(access.value)) access.value = 'none'
 })
-watch(items, (list, _, cleanup) => {
-  if (!list.some(item => item.title_pending)) return
-  const timer = setTimeout(() => reloadLibrary().catch(report), 1500)
-  cleanup(() => clearTimeout(timer))
+watch(() => Boolean(email.value), (signedIn, _, cleanup) => {
+  if (!signedIn) return
+  const stream = new EventSource('/api/library/stream')
+  let retryTimer
+  function refresh() {
+    clearTimeout(retryTimer)
+    reloadLibrary().catch(failure => {
+      if (stream.readyState === EventSource.CLOSED) return
+      if (failure.status === 401) {
+        report(failure)
+      } else {
+        clearTimeout(retryTimer)
+        retryTimer = setTimeout(refresh, 1500)
+      }
+    })
+  }
+  stream.onmessage = refresh
+  cleanup(() => {
+    stream.close()
+    clearTimeout(retryTimer)
+  })
 })
 
 function report(failure) {
@@ -159,7 +176,23 @@ function recentItems(items, ids) {
 async function reloadLibrary() {
   const revision = ++libraryRevision
   const list = await api('/library')
-  if (revision === libraryRevision) items.value = list
+  if (revision !== libraryRevision) return
+  const ids = new Set(list.map(item => item.id))
+  const removedSession = currentSession.value && !ids.has(session.value)
+  items.value = list
+  if (!ids.has(draftGroupId.value)) draftGroupId.value = null
+  for (const id of collapsedGroups.value) {
+    if (!ids.has(id)) collapsedGroups.value.delete(id)
+  }
+  if (removedSession && readChatRoute(chatLocation ?? '')?.id === session.value) {
+    if (modal.value === 'settings') {
+      chatLocation = '/'
+      setAddress(location.pathname, null, true)
+      resetChat()
+    } else {
+      newChat(true)
+    }
+  }
 }
 
 async function reloadSettings() {
@@ -486,10 +519,8 @@ async function libraryAction(path, method, data) {
   try {
     await api(path, method, data)
     await reloadLibrary()
-    return true
   } catch (failure) {
     report(failure)
-    return false
   }
 }
 
@@ -528,11 +559,7 @@ async function removeItem(item) {
   context.value = null
   const note = item.is_group ? '中のチャットはフォルダの外に移動します。' : 'すべての分岐が削除されます。'
   if (!confirm(`「${item.name}」を削除しますか？ ${note}`)) return
-  if (await libraryAction(itemPath(item), 'DELETE')) {
-    if (item.id === session.value) newChat(true)
-    if (item.id === draftGroupId.value) draftGroupId.value = null
-    collapsedGroups.value.delete(item.id)
-  }
+  await libraryAction(itemPath(item), 'DELETE')
 }
 
 function startDrag(event, item) {
