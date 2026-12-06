@@ -2,15 +2,15 @@
 
 ## Docker Compose での自動検証
 
-以下は新規の `ackchat-verify` プロジェクトで実行します。検証用の PostgreSQL と模擬 Responses API をコンテナ内で使うため、ホスト側の Rust・Node.js や実際の API キーは不要です。検証用のアプリのポートは公開されません。
+以下の Compose コマンドはリポジトリルートで実行し、`-f` の先頭には `docker-compose.yml` を指定します。検証には新規の `ackchat-verify` プロジェクトを使います。検証用の PostgreSQL と模擬 Responses API をコンテナ内で使うため、ホスト側の Rust・Node.js や実際の API キーは不要です。検証用のアプリのポートは公開されません。
 
 ```sh
-docker compose -p ackchat-verify -f docker-compose.yml -f docker-compose.verify.yml up -d --build --wait app
-docker compose -p ackchat-verify -f docker-compose.yml -f docker-compose.verify.yml run --build --rm --no-deps rust-tests
-docker compose -p ackchat-verify -f docker-compose.yml -f docker-compose.verify.yml run --build --rm --no-deps --use-aliases verify
-docker compose -p ackchat-verify -f docker-compose.yml -f docker-compose.verify.yml up -d --force-recreate --wait db app
-docker compose -p ackchat-verify -f docker-compose.yml -f docker-compose.verify.yml run --rm --no-deps --use-aliases verify node compose.mjs persistence
-docker compose -p ackchat-verify -f docker-compose.yml -f docker-compose.verify.yml down --volumes
+docker compose -p ackchat-verify -f docker-compose.yml -f tests/compose/docker-compose.verify.yml up -d --build --wait app
+docker compose -p ackchat-verify -f docker-compose.yml -f tests/compose/docker-compose.verify.yml run --build --rm --no-deps rust-tests
+docker compose -p ackchat-verify -f docker-compose.yml -f tests/compose/docker-compose.verify.yml run --build --rm --no-deps --use-aliases verify
+docker compose -p ackchat-verify -f docker-compose.yml -f tests/compose/docker-compose.verify.yml up -d --force-recreate --wait db app
+docker compose -p ackchat-verify -f docker-compose.yml -f tests/compose/docker-compose.verify.yml run --rm --no-deps --use-aliases verify node compose.mjs persistence
+docker compose -p ackchat-verify -f docker-compose.yml -f tests/compose/docker-compose.verify.yml down --volumes
 ```
 
 初回の結合テストでログイン、回答ストリーム、分岐、検索、接続先エラーを検証します。コンテナの作り直し後のテストで、変更済みの資格情報、履歴、接続鍵がボリュームに残ることを確認します。最後のコマンドは検証専用のコンテナとボリュームを削除します。
@@ -20,14 +20,14 @@ docker compose -p ackchat-verify -f docker-compose.yml -f docker-compose.verify.
 次のコマンドは、新規の検証プロジェクトで実行します。`migration` は旧スキーマに保存した履歴の移行をトランザクションで確認します。`index` は合成データ1000ターン（2000メッセージ）を投入して処理完了まで計測し、`search` は日本語の言い換え10件の順位と、単発の埋め込み生成・連続検索API・DB内の検索SQLの時間を出力します。
 
 ```sh
-docker compose -p ackchat-vector-verify -f docker-compose.yml -f docker-compose.verify.yml -f docker-compose.benchmark.yml --profile real-embeddings up -d --build --wait app embeddings
-docker compose -p ackchat-vector-verify -f docker-compose.yml -f docker-compose.verify.yml -f docker-compose.benchmark.yml --profile real-embeddings run --build --rm --no-deps benchmark migration
-docker compose -p ackchat-vector-verify -f docker-compose.yml -f docker-compose.verify.yml -f docker-compose.benchmark.yml --profile real-embeddings run --rm --no-deps benchmark index 1000
-docker compose -p ackchat-vector-verify -f docker-compose.yml -f docker-compose.verify.yml -f docker-compose.benchmark.yml --profile real-embeddings run --rm --no-deps benchmark search
-docker compose -p ackchat-vector-verify -f docker-compose.yml -f docker-compose.verify.yml -f docker-compose.benchmark.yml --profile real-embeddings down --volumes
+docker compose -p ackchat-vector-verify -f docker-compose.yml -f tests/compose/docker-compose.verify.yml -f tests/compose/docker-compose.benchmark.yml --profile real-embeddings up -d --build --wait app embeddings
+docker compose -p ackchat-vector-verify -f docker-compose.yml -f tests/compose/docker-compose.verify.yml -f tests/compose/docker-compose.benchmark.yml --profile real-embeddings run --build --rm --no-deps benchmark migration
+docker compose -p ackchat-vector-verify -f docker-compose.yml -f tests/compose/docker-compose.verify.yml -f tests/compose/docker-compose.benchmark.yml --profile real-embeddings run --rm --no-deps benchmark index 1000
+docker compose -p ackchat-vector-verify -f docker-compose.yml -f tests/compose/docker-compose.verify.yml -f tests/compose/docker-compose.benchmark.yml --profile real-embeddings run --rm --no-deps benchmark search
+docker compose -p ackchat-vector-verify -f docker-compose.yml -f tests/compose/docker-compose.verify.yml -f tests/compose/docker-compose.benchmark.yml --profile real-embeddings down --volumes
 ```
 
-処理中に別端末から同じプロジェクト・Composeファイル指定で `stats --no-stream` を実行すると、各サービスのCPU使用率（1論理コアが100%）とコンテナメモリを確認できます。RTX 30シリーズでCUDAと比較する場合は、すべてのコマンドに `-f docker-compose.benchmark-gpu.yml` を追加し、別のプロジェクト名を使います。VRAMとGPU使用率は処理中に `nvidia-smi` で測定します。
+処理中に別端末から同じプロジェクト・Composeファイル指定で `stats --no-stream` を実行すると、各サービスのCPU使用率（1論理コアが100%）とコンテナメモリを確認できます。RTX 30シリーズでCUDAと比較する場合は、すべてのコマンドに `-f tests/compose/docker-compose.benchmark-gpu.yml` を追加し、別のプロジェクト名を使います。VRAMとGPU使用率は処理中に `nvidia-smi` で測定します。
 
 測定例（Core i7-12700K、RTX 3060 Ti 8 GiB、TEI 1.9.4、PostgreSQL 17.12、pgvector 0.8.3、埋め込みサービスに2論理コアを割り当て）：
 
