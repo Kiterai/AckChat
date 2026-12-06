@@ -33,13 +33,9 @@ OpenAI 以外の Responses API 互換サーバを使うときは、設定画面�
 
 ### Python実行・ファイル操作
 
-Python実行を使う場合は、CPU・メモリ・スワップ・PID の制限を適用できる Linux コンテナ用の Docker Engine への接続を有効にして起動します。
+通常の `docker compose up -d --build` で AckChat サーバーに Docker ソケットが接続されます。Python実行には、CPU・メモリ・スワップ・PID の制限を適用できる Linux コンテナ用の Docker Engine が必要です。
 
-```sh
-docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d --build
-```
-
-Docker ソケットの場所やグループが異なる場合は `.env` の `ACKCHAT_DOCKER_SOCKET` と `ACKCHAT_DOCKER_GID` を設定します（既定は `/var/run/docker.sock` と GID `0`）。ソケットにアクセスできる AckChat サーバーは、その Docker Engine を管理できます。エージェントの隔離コンテナにはソケットやホストのディレクトリはマウントされません。
+Docker ホストのソケットが `/var/run/docker.sock` 以外にある場合は、起動前に `.env` の `ACKCHAT_DOCKER_SOCKET` を設定します。ソケットの GID は起動時に自動で取得します。明示的に指定する場合は `ACKCHAT_DOCKER_GID` を設定してください。ソケットにアクセスできる AckChat サーバーは、その Docker Engine を管理できます。エージェントの隔離コンテナにはソケットやホストのディレクトリはマウントされません。
 
 設定のエージェント定義で「Python実行」を有効にすると、エージェントは応答中に Python とファイル操作を利用できます。対応モデルは作業領域の画像・PDFも読み込めます。一時作業領域は応答の終了時に破棄されます。「ファイル保存」で添付した成果物（1 ファイルあたり最大 8 MiB）は、応答のファイルカードからダウンロードできます。
 
@@ -54,7 +50,7 @@ Docker ソケットの場所やグループが異なる場合は `.env` の `ACK
 
 一時ストレージはメモリ上にあり、その使用量はコンテナのメモリ上限にも含まれます。
 
-作業コンテナを起動できない場合は、`docker compose logs --tail=100 app` の `workspace Docker info` または `workspace Docker start` を確認してください。Docker に接続できない場合は、上記の Compose 起動コマンドで追加設定を読み込んでいるか、ソケットのパスと GID が実際の環境に合っているかを確認してください。制限を適用できない場合は、エラーに表示された制限をサポートする Linux コンテナ用の Docker Engine が必要です。コンテナ起動がタイムアウトした場合は、同じ Docker Engine で作業用イメージを事前に取得すると、初回の取得待ちを避けられます（既定イメージなら `docker pull python:3.13-slim-bookworm`）。
+作業コンテナを起動できない場合は、`docker compose logs --tail=100 app` の `workspace Docker info` または `workspace Docker start` を確認してください。Docker に接続できない場合は、Docker Engine が稼働しているか、ソケットのパスと GID の指定が実際の環境に合っているかを確認してください。制限を適用できない場合は、エラーに表示された制限をサポートする Linux コンテナ用の Docker Engine が必要です。コンテナ起動がタイムアウトした場合は、同じ Docker Engine で作業用イメージを事前に取得すると、初回の取得待ちを避けられます（既定イメージなら `docker pull python:3.13-slim-bookworm`）。
 
 ### その他の設定
 

@@ -32,6 +32,7 @@ services:
     restart: unless-stopped
   app:
     build: .
+    user: "0:0"
     depends_on:
       db:
         condition: service_healthy
@@ -45,6 +46,7 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       CHATGPT_LOOPBACK_PORT: ${PORT:-8080}
       TZ: ${TZ:-UTC}
+      ACKCHAT_DOCKER_GID: ${ACKCHAT_DOCKER_GID:-}
       ACKCHAT_SANDBOX_IMAGE: ${ACKCHAT_SANDBOX_IMAGE:-python:3.13-slim-bookworm}
       ACKCHAT_SANDBOX_CPUS: ${ACKCHAT_SANDBOX_CPUS:-1}
       ACKCHAT_SANDBOX_MEMORY_MB: ${ACKCHAT_SANDBOX_MEMORY_MB:-512}
@@ -55,6 +57,11 @@ services:
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8080"
     volumes:
       - app:/data
+      - type: bind
+        source: ${ACKCHAT_DOCKER_SOCKET:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
     init: true
     restart: unless-stopped
 volumes:
