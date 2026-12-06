@@ -77,6 +77,7 @@ const right = ref(false)
 const leftWidth = ref(null)
 const rightWidth = ref(null)
 const leftDrawer = ref(null)
+const libraryList = ref(null)
 const rightDrawer = ref(null)
 const swipe = ref(null)
 const mobile = matchMedia('(max-width: 700px)')
@@ -335,11 +336,25 @@ function newChat(replace = false) {
   resetChat()
 }
 
-function navigateChat(id, target, role) {
+function navigateChat(id, target, role, options) {
   chatLocation = chatUrl(id, target, role)
   setAddress(chatLocation)
   modal.value = ''
-  return openSession(id, target, role)
+  return openSession(id, target, role, options)
+}
+
+function selectSearchHit(hit) {
+  return navigateChat(hit.session_id, hit.id, hit.role, { centerInLibrary: true })
+}
+
+function centerLibraryRow(id) {
+  const list = libraryList.value
+  const row = list?.querySelector(`[data-library-item="${CSS.escape(id)}"]`)
+  if (!row) return
+  const bounds = row.getBoundingClientRect()
+  const rowCenter = bounds.top + bounds.height / 2
+  const listCenter = list.getBoundingClientRect().top + list.clientTop + list.clientHeight / 2
+  list.scrollTop += rowCenter - listCenter
 }
 
 async function syncRoute() {
@@ -379,12 +394,13 @@ function closeModal() {
   }
 }
 
-async function openSession(id, target, role) {
+async function openSession(id, target, role, { centerInLibrary = false } = {}) {
   const request = ++selection
   source?.close()
   try {
     const data = await api(`/sessions/${id}`)
     if (request !== selection) return
+    if (centerInLibrary && data.group_id) collapsedGroups.value.delete(data.group_id)
     if (session.value !== id) {
       draft.value = ''
       retry = null
@@ -402,7 +418,9 @@ async function openSession(id, target, role) {
     const active = turns.value.find(turn => turn.state === 'running')
     if (active) follow(active.id, request)
     await scrollTo(role ? foundTarget : null, role)
-    if (request === selection && target && !foundTarget) report(new Error('メッセージが見つかりません'))
+    if (request !== selection) return
+    if (centerInLibrary) centerLibraryRow(id)
+    if (target && !foundTarget) report(new Error('メッセージが見つかりません'))
   } catch (failure) {
     if (request === selection) {
       const active = turns.value.find(turn => turn.state === 'running')
@@ -838,7 +856,7 @@ onUnmounted(() => {
         <hr>
         <h2 id="library-heading">チャット一覧</h2>
       </header>
-      <nav class="library-list" aria-labelledby="library-heading" @dragover.prevent @drop.self.prevent="drop(null)">
+      <nav ref="libraryList" class="library-list" aria-labelledby="library-heading" @dragover.prevent @drop.self.prevent="drop(null)">
         <template v-for="section in librarySections" :key="section.item.id">
           <div v-for="item in [section.item, ...(collapsedGroups.has(section.item.id) ? [] : section.children)]" :key="item.id"
             class="library-row" :class="{ child: item.group_id, active: item.id === session, 'drop-target': touchTarget === item.id }"
@@ -1004,7 +1022,7 @@ onUnmounted(() => {
          :chatgpt-origin="settings.chatgpt_origin"
          :configured-search="settings.web_search_providers" :section="settingsSection"
          :reload="reloadSettings" :reload-library="reloadLibrary" @section="changeSettings" @account="email = $event" @logout="clearAccount" />
-      <Search v-else-if="modal === 'search'" @select="navigateChat($event.session_id, $event.id, $event.role)" />
+      <Search v-else-if="modal === 'search'" @select="selectSearchHit" />
       <form v-else-if="modal === 'create-group'" class="group-form" @submit.prevent="createGroup">
         <input v-model="groupName" type="text" autofocus placeholder="フォルダ名..." aria-label="フォルダ名"
           :readonly="creatingGroup">
