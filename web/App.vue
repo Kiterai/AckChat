@@ -431,11 +431,11 @@ function prepare(turn) {
   composer.value?.focus()
 }
 
-function selectTurn(turn, longest = false) {
+function selectTurn(turn, { longest = false, keepExpanded = false } = {}) {
   const target = longest ? tree.value.longest.get(turn.id).leaf.id : latestLeaf(tree.value, turn.id)
   leaf.value = target
   branch.value = null
-  expanded.value = null
+  expanded.value = keepExpanded ? turn.id : null
   applyTurnSettings(tree.value.byId.get(target))
   linkTurn(turn, target)
 }
@@ -877,11 +877,12 @@ onUnmounted(() => {
           </div>
           <template v-else>
             <div v-for="alternative in versions(turn)" :key="alternative.id" class="tree-row alternative"
+              :class="{ faint: alternative.id === turn.id }"
               :aria-current="alternative.id === turn.id ? 'true' : null">
-              <button class="tree-text" :title="alternative.prompt || alternative.answer" :disabled="alternative.id === turn.id"
-                @click="selectTurn(alternative)">{{ alternative.prompt || alternative.answer }}</button>
-              <button class="tree-count" :disabled="alternative.id === turn.id"
-                @click="selectTurn(alternative, true)">以降{{ tree.longest.get(alternative.id).length }}件の会話</button>
+              <button class="tree-text" :title="alternative.prompt || alternative.answer"
+                @click="selectTurn(alternative, { keepExpanded: alternative.id !== turn.id })">{{ alternative.prompt || alternative.answer }}</button>
+              <button class="tree-count"
+                @click="selectTurn(alternative, { longest: true })">以降{{ tree.longest.get(alternative.id).length }}件の会話</button>
             </div>
           </template>
         </template>
