@@ -38,7 +38,7 @@ watch([query, mode], ([q, value], _, cleanup) => {
     <label><input v-model="mode" type="radio" value="fuzzy"> あいまい</label>
     <label><input v-model="mode" type="radio" value="vector"> ベクトル</label>
   </div>
-  <textarea v-model="query" autofocus rows="1" maxlength="256" placeholder="検索..." aria-label="検索文字列"></textarea>
+  <input v-model="query" type="text" autofocus maxlength="256" placeholder="検索..." aria-label="検索文字列">
   <div v-if="loading" class="spinner" role="status" aria-label="検索中"></div>
   <p v-else-if="error" class="error">{{ error }}</p>
   <p v-else-if="query && !hits.length" class="muted">一致するメッセージはありません。</p>
