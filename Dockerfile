@@ -29,7 +29,7 @@ RUN cargo build --release --locked
 
 FROM node:24-bookworm-slim AS verification
 WORKDIR /checks
-COPY tests/compose.mjs ./
+COPY tests/compose.mjs tests/sandbox.mjs ./
 CMD ["node", "compose.mjs"]
 
 FROM verification AS vector-benchmark
