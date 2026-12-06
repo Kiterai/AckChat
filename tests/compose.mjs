@@ -199,10 +199,15 @@ async function mockCompletions(body, response) {
   const send = (delta, finish_reason = null) => {
     response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\r\n\r\n`)
   }
+  const extra_content = { google: { thought_signature: 'mock-signature' } }
   const last = body.messages.at(-1)
-  if (last.role === 'tool' && body.messages.at(-2).reasoning_content !== 'モデル情報を確認する') {
+  const toolMessage = body.messages.at(-2)
+  if (last.role === 'tool' && (
+    toolMessage.reasoning_content !== 'モデル情報を確認する'
+    || toolMessage.tool_calls?.[0]?.extra_content?.google?.thought_signature !== 'mock-signature'
+  )) {
     response.writeHead(400, { 'Content-Type': 'application/json' })
-      .end(JSON.stringify({ error: { message: 'Missing or incorrect reasoning_content' } }))
+      .end(JSON.stringify({ error: { message: 'Missing or incorrect tool continuation metadata' } }))
     return
   }
   response.writeHead(200, { 'Content-Type': 'text/event-stream' })
@@ -217,15 +222,15 @@ async function mockCompletions(body, response) {
     fallbackPaths.push('chat')
     send({ reasoning_content: 'モデル情報を' })
     send({ reasoning_content: '確認する' })
-    send({ tool_calls: [{ index: 0, id: 'call_model', type: 'function', function: { name: 'get_model_info', arguments: '{' } }] })
-    send({ tool_calls: [{ index: 0, function: { arguments: '}' } }] })
+    send({ tool_calls: [{ id: 'call_model', type: 'function', function: { name: 'get_model_info', arguments: '{' }, extra_content }] })
+    send({ tool_calls: [{ id: 'call_model', function: { arguments: '}' } }] })
     send({}, 'tool_calls')
   } else {
     assert.equal(last.role, 'tool')
     assert.equal(last.tool_call_id, 'call_model')
     assert.equal(JSON.parse(last.content).model_id, body.model)
-    assert.deepEqual(body.messages.at(-2).tool_calls, [
-      { type: 'function', id: 'call_model', function: { name: 'get_model_info', arguments: '{}' } },
+    assert.deepEqual(toolMessage.tool_calls, [
+      { type: 'function', id: 'call_model', function: { name: 'get_model_info', arguments: '{}' }, extra_content },
     ])
     fallbackPaths.push('continuation')
     send({ content: '途中の回答' })

@@ -70,10 +70,14 @@ fn chat_messages(items: &[Value], instructions: &str) -> Vec<Value> {
             }
             Some("function_call") => {
                 flush_media(&mut messages, &mut media);
-                calls.push(json!({
+                let mut call = json!({
                     "type": "function", "id": item["call_id"],
                     "function": { "name": item["name"], "arguments": item["arguments"] }
-                }));
+                });
+                if let Some(extra) = item.get("extra_content") {
+                    call["extra_content"] = extra.clone();
+                }
+                calls.push(call);
             }
             Some("function_call_output") => {
                 flush_assistant(
@@ -179,16 +183,25 @@ impl Stream {
         };
         let mut changed = false;
         for call in calls {
-            let index = call["index"]
-                .as_u64()
-                .ok_or("ツール呼び出しの位置がありません")?;
-            let position = *self.positions.entry(index).or_insert_with(|| {
-                let position = round.items.len();
+            let next_position = round.items.len();
+            let indexed = call["index"].as_u64();
+            let position = if let Some(index) = indexed {
+                *self.positions.entry(index).or_insert(next_position)
+            } else if let Some(id) = call["id"].as_str().filter(|id| !id.is_empty()) {
+                // Gemini can send tool calls with an ID but no streaming index.
+                round
+                    .items
+                    .iter()
+                    .position(|item| item["call_id"] == id)
+                    .unwrap_or(next_position)
+            } else {
+                return Err("ツール呼び出しの位置がありません");
+            };
+            if position == next_position {
                 round.items.push(
                     json!({ "type": "function_call", "call_id": "", "name": "", "arguments": "" }),
                 );
-                position
-            });
+            }
             if round.items.len() > TOOL_CALL_LIMIT {
                 return Err("ツール呼び出しの上限を超えました");
             }
@@ -201,9 +214,16 @@ impl Stream {
                 if let Some(part) = value.as_str() {
                     round.bytes += part.len();
                     if let Some(Value::String(text)) = item.get_mut(field) {
-                        text.push_str(part);
+                        if indexed.is_some() || field != "call_id" || text.is_empty() {
+                            text.push_str(part);
+                        }
                     }
                 }
+            }
+            // Replay provider metadata such as Gemini's thought signature with the same call.
+            if let Some(extra) = call.get("extra_content").filter(|extra| extra.is_object()) {
+                round.bytes += extra.to_string().len();
+                item["extra_content"] = extra.clone();
             }
             if declared(tools, item) {
                 changed |= ToolRound::record_summary(
@@ -397,5 +417,37 @@ mod tests {
             );
             assert_eq!(body["messages"][1]["tool_call_id"], "call_info");
         }
+    }
+
+    #[test]
+    fn replays_unindexed_calls_with_their_original_signatures() {
+        let tools = [
+            json!({"type": "function", "name": "file_read"}),
+            json!({"type": "function", "name": "get_model_info"}),
+        ];
+        let mut stream = Stream::default();
+        let mut round = ToolRound::default();
+        let mut output = TurnOutput::default();
+        let extra = json!({"google": {"thought_signature": "opaque-signature"}});
+        for delta in [
+            json!({"tool_calls": [
+                {"id": "read", "function": {"name": "file_read", "arguments": "{\"path\":"}, "extra_content": extra},
+                {"id": "info", "function": {"name": "get_model_info", "arguments": "{}"}}
+            ]}),
+            json!({"tool_calls": [{"id": "read", "function": {"arguments": "\"note.txt\"}"}}]}),
+        ] {
+            stream
+                .observe(&delta, &tools, &mut round, None, &mut output)
+                .unwrap();
+        }
+        stream.finish(&mut round, &tools, "").unwrap();
+        let body = request_body("test-model", &round.items, "", &tools, None, false);
+        assert_eq!(
+            body["messages"][0]["tool_calls"],
+            json!([
+                {"id": "read", "type": "function", "function": {"name": "file_read", "arguments": "{\"path\":\"note.txt\"}"}, "extra_content": extra},
+                {"id": "info", "type": "function", "function": {"name": "get_model_info", "arguments": "{}"}}
+            ])
+        );
     }
 }
