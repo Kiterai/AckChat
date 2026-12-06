@@ -1,3 +1,4 @@
+/agent/env/
 /.env
 /.env-*
 /connection.key
