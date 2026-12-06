@@ -832,7 +832,7 @@ onUnmounted(() => {
                  <option v-for="(name, value) in accessNames" :key="value" :value="value" :disabled="!availableAccess.includes(value)">{{ name }}</option>
               </select>
             </label>
-            <button v-if="branch" type="button" @click="branch = null">分岐準備を取消</button>
+            <button v-if="branch" type="button" class="branch-cancel" @click="branch = null">キャンセル</button>
           </div>
           <div class="compose-message">
             <span v-if="ctrl" class="muted shortcut">+Enterで送信</span>

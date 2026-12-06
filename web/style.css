@@ -217,6 +217,7 @@ article { margin: .75rem 0 1.7rem; }
 .compose-setting { display: flex; align-items: center; gap: .35rem; flex: none; }
 .compose-top > button, .compose-options > button { flex: none; }
 .composer button, .composer select { border: 0; background: transparent; }
+.composer .branch-cancel { color: var(--error); }
 .composer select:not(:disabled):hover { background: var(--surface); }
 .compose-message { position: relative; }
 .shortcut { position: absolute; top: 0; right: .25rem; background: var(--background); pointer-events: none; }
