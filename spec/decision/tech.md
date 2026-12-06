@@ -10,7 +10,8 @@
 ### チャットのバックエンド実装
 
 - OpenAI API互換モデルによるチャット
-    - Responses APIを使用、Chat Completions APIについては使用しない
+    - Responses APIを使用
+    - Responses APIで404が返却された場合、フォールバックとしてChat Completions APIを使用
 - モデル取得
     - OpenAI OAuth: /models エンドポイントを使用
         - モデルID: "id"
