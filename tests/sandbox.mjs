@@ -129,28 +129,37 @@ async function provider(req, res) {
         tool('file_read', { path: 'pixel.png', format: 'image' }, 'image'),
         tool('file_read', { path: 'document.pdf', format: 'pdf' }, 'pdf'),
         tool('file_save', { path: limits.report_path }),
-        tool('file_save', { path: 'document.pdf' }, 'relative_save'),
-        tool('file_save', { path: '/work/../work/document.pdf' }, 'outside_save'),
       ])
     }
     assert.match(results.file_edit.diff, /\+saved/)
-    assert.equal(results.file_read.text, 'saved\n')
+    assert.deepEqual(results.file_read, { text: 'saved\n' })
     assert.deepEqual(results.file_glob.paths, [report])
     assert.deepEqual(results.file_grep.matches, [{ line: 1, text: 'saved' }])
     assert.equal(results.image[0].image_url, `data:image/png;base64,${png}`)
     assert.equal(results.pdf[0].file_data, `data:application/pdf;base64,${pdfHeader}`)
     assert.deepEqual(results.file_save, { name: report, size: 6, saved: true })
-    assert.deepEqual(results.relative_save, { name: 'document.pdf', size: 9, saved: true })
-    assert.match(results.outside_save.error, /inside the workspace/)
     firstContinuation.resolve()
     await hold.promise
     return send([], 'saved')
   }
   if (prompt === 'second') {
     if (!results.python_run) {
-      return send([tool('python_run', { code: `from pathlib import Path; print(Path(${JSON.stringify(report)}).exists())` })])
+      return send([tool('python_run', { code: [
+        'from pathlib import Path',
+        'from base64 import b64decode',
+        `print(Path(${JSON.stringify(report)}).exists())`,
+        `Path('document.pdf').write_bytes(b64decode('${pdfHeader}'))`,
+      ].join('\n') })])
     }
     assert.equal(results.python_run.output, 'False\n')
+    if (!results.file_save) {
+      return send([
+        tool('file_save', { path: 'document.pdf' }),
+        tool('file_save', { path: '/work/../work/document.pdf' }, 'outside_save'),
+      ])
+    }
+    assert.deepEqual(results.file_save, { name: 'document.pdf', size: 9, saved: true })
+    assert.match(results.outside_save.error, /inside the workspace/)
     secondContinued = true
     return send([], 'separate workspace')
   }
@@ -232,14 +241,17 @@ try {
   assert.match(completed.tool_calls.find(call => call.label === 'ファイル編集 replace').expansion, /\+saved/)
   assert.equal((await containers(first)).length, 0)
   assert.equal((await containers(second)).length, 0)
-  assert.equal(completed.files.length, 2)
-  const file = completed.files.find(file => file.name === report)
-  const relativeFile = completed.files.find(file => file.name === 'document.pdf')
+  assert.equal(completed.files.length, 1)
+  assert.equal(completedSecond.files.length, 1)
+  const [file] = completed.files
+  const [relativeFile] = completedSecond.files
   assert.deepEqual((await getTurn(first)).files, completed.files)
+  assert.equal(file.name, report)
   assert.equal(file.size, 6)
   const download = await request(`/api/files/${file.id}`)
   assert.equal(download.body, 'saved\n')
   assert.match(download.headers.get('content-disposition'), /attachment; filename\*=UTF-8''/)
+  assert.equal(relativeFile.name, 'document.pdf')
   assert.equal((await request(`/api/files/${relativeFile.id}`)).body, '%PDF-1.7\n')
   console.log('Queue, workspace separation, summaries and artifact download passed')
 
