@@ -1,10 +1,11 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { api } from './api'
 import { conversationJson, downloadData } from './data-transfer'
 import { settingsSections } from './routes'
+import Modal from './Modal.vue'
 
-const props = defineProps({ email: String, agents: Array, connections: Array, configuredSearch: Array, section: String, reload: Function, reloadLibrary: Function })
+const props = defineProps({ email: String, agents: Array, connections: Array, chatgptOrigin: String, configuredSearch: Array, section: String, reload: Function, reloadLibrary: Function })
 const emit = defineEmits(['account', 'logout', 'section'])
 const dataOperation = defineModel('dataOperation', { type: String, required: true })
 const backends = { codex: 'Codex CLI', claude: 'Claude Code CLI', gemini: 'Gemini CLI', opencode: 'OpenCode CLI' }
@@ -12,6 +13,15 @@ const externalSearchProviders = { tavily: 'Tavily', exa: 'Exa', firecrawl: 'Fire
 const searchProviders = { ...externalSearchProviders, native: 'モデル組み込み' }
 const searchKeys = ref({})
 const error = ref('')
+const notice = ref('')
+const chatgptWelcome = ref(false)
+const chatgptHere = computed(() => location.origin === props.chatgptOrigin)
+const chatgptStatuses = {
+  connected: '接続済み',
+  no_plan: 'プラン利用の許可なし',
+  signed_out: 'ログアウト済み',
+  reauth: '再ログインが必要',
+}
 const busy = ref(false)
 const agent = ref(null)
 const account = ref({ email: props.email, password: '', confirmation: '' })
@@ -24,7 +34,28 @@ const mode = computed({
   get: () => agent.value?.backend === 'api' ? 'api' : 'cli',
   set: value => { agent.value.backend = value === 'api' ? 'api' : 'codex' },
 })
-watch(() => props.section, () => { error.value = '' })
+watch(() => props.section, async section => {
+  error.value = ''
+  notice.value = ''
+  if (section !== 'model-provider') return
+  const url = new URL(location.href)
+  const status = url.searchParams.get('chatgpt')
+  if (!status) return
+  url.searchParams.delete('chatgpt')
+  history.replaceState(history.state, '', url)
+  switch (status) {
+    case 'welcome':
+      await nextTick()
+      chatgptWelcome.value = props.section === 'model-provider'
+      break
+    case 'connected': notice.value = 'ChatGPT に接続しました。'; break
+    case 'no_plan': notice.value = 'ChatGPT にログインしました。プランでモデルを使うには利用を許可してください。'; break
+    case 'denied': notice.value = 'ChatGPT への接続はキャンセルされました。'; break
+    case 'retry': error.value = 'ChatGPT の認証コードを使えませんでした。もう一度お試しください。'; break
+    case 'different_account': error.value = '登録済みの接続とは異なる ChatGPT アカウントです。'; break
+    default: error.value = 'ChatGPT に接続できませんでした。もう一度お試しください。'
+  }
+}, { immediate: true })
 
 function openAgent(item) {
   error.value = ''
@@ -42,6 +73,7 @@ function cancelAgent() {
 async function action(operation) {
   busy.value = true
   error.value = ''
+  notice.value = ''
   try {
     await operation()
   } catch (failure) {
@@ -91,10 +123,27 @@ function saveSearchKey(provider) {
 }
 
 function connectionName(item) {
-  if (item.kind === 'openai_oauth') return 'OpenAI (OAuth)'
+  if (item.kind === 'openai_oauth') return `OpenAI (OAuth) — ${item.chatgpt_email ?? 'ChatGPT'} [${item.id.slice(0, 8)}]`
   if (item.kind === 'anthropic') return 'Anthropic (API Key)'
   if (item.base === 'https://api.openai.com/v1') return 'OpenAI (API Key)'
   return `OpenAI API互換 (${item.base})`
+}
+
+function authorizeChatgpt(item) {
+  action(async () => {
+    const { url } = await api('/chatgpt/authorize', 'POST', { connection_id: item?.id })
+    location.assign(url)
+  })
+}
+
+function signOutChatgpt(item) {
+  action(async () => {
+    const { revocation_confirmed } = await api(`/chatgpt/${item.id}/sign-out`, 'POST')
+    await props.reload()
+    if (!revocation_confirmed) {
+      notice.value = 'AckChat ではログアウトしました。ChatGPT 側の失効を確認できなかったため、必要に応じて ChatGPT の設定で接続を解除してください。'
+    }
+  })
 }
 
 function removeConnection(item) {
@@ -165,6 +214,7 @@ async function importData(event) {
     </nav>
     <section class="settings-content">
       <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <p v-if="notice" role="status">{{ notice }}</p>
       <template v-if="section === 'agents'">
         <h3>定義済みのエージェント</h3>
         <table>
@@ -212,14 +262,35 @@ async function importData(event) {
         <p v-if="!connections.length" class="muted">登録されているモデルプロバイダはありません</p>
         <ul v-else class="connections">
           <li v-for="item in connections" :key="item.id">
-            <span>{{ connectionName(item) }}</span>
-            <button :disabled="busy" @click="removeConnection(item)">削除</button>
+            <span>
+              {{ connectionName(item) }}
+              <small v-if="item.chatgpt_status" class="muted">（{{ chatgptStatuses[item.chatgpt_status] }}）</small>
+            </span>
+            <div v-if="item.kind === 'openai_oauth'" class="settings-actions">
+              <button v-if="item.chatgpt_status !== 'connected'" data-oai-siwc-button :disabled="busy || !chatgptHere" @click="authorizeChatgpt(item)">
+                {{ item.chatgpt_status === 'no_plan' ? 'プラン利用を許可' : '再ログイン' }}
+              </button>
+              <button v-if="item.chatgpt_status === 'signed_out'" :disabled="busy" @click="removeConnection(item)">削除</button>
+              <button v-else :disabled="busy" @click="signOutChatgpt(item)">ログアウト</button>
+            </div>
+            <button v-else :disabled="busy" @click="removeConnection(item)">削除</button>
           </li>
         </ul>
         <hr>
         <h3>接続の追加</h3>
         <h4>OpenAI OAuth</h4>
-        <button disabled>Sign in with ChatGPT</button>
+        <p>対象モデルへのリクエストに ChatGPT プランを利用できます。<a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">利用状況を管理</a></p>
+        <button class="chatgpt-sign-in" data-oai-siwc-button :disabled="busy || !chatgptHere" @click="authorizeChatgpt()">
+          <img src="/chatgpt-logo.svg" alt="" width="18" height="18"> Sign in with ChatGPT
+        </button>
+        <p v-if="!chatgptHere && chatgptOrigin" class="muted">
+          接続するには AckChat が動いている端末で <a :href="`${chatgptOrigin}/settings/model-provider`">{{ chatgptOrigin }}</a> を開いてください。
+        </p>
+        <Modal v-if="chatgptWelcome" title="ChatGPT プランを利用できます" @close="chatgptWelcome = false">
+          <p>ChatGPT 接続で選んだ対象モデルへのリクエストには、ChatGPT プランが使われます。</p>
+          <p><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">利用状況を管理</a></p>
+          <button @click="chatgptWelcome = false">OK</button>
+        </Modal>
         <h4>Anthropic</h4>
         <form class="connection-inline" autocomplete="off" @submit.prevent="saveConnection('anthropic', anthropic)">
           <input v-model="anthropic.key" class="api-key-input" type="text" placeholder="APIキー"

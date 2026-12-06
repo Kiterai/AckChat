@@ -1,4 +1,4 @@
-use crate::{App, Error, Result};
+use crate::{App, Error, Result, chatgpt};
 use axum::{
     Json,
     extract::{Path, State},
@@ -128,7 +128,9 @@ pub async fn settings(State(app): State<App>) -> Result<Json<Value>> {
     .fetch_all(&app.db)
     .await?;
     let expired: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM connections WHERE models_expires_at IS NULL OR models_expires_at <= now()",
+        "SELECT c.id FROM connections c LEFT JOIN chatgpt_registrations g ON g.connection_id = c.id
+         WHERE (models_expires_at IS NULL OR models_expires_at <= now())
+           AND (c.kind <> 'openai_oauth' OR g.status = 'connected')",
     )
     .fetch_all(&app.db)
     .await?;
@@ -147,10 +149,12 @@ pub async fn settings(State(app): State<App>) -> Result<Json<Value>> {
         .await?;
     let connections: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id', id, 'kind', kind, 'base', base,
-            'models', CASE WHEN models_expires_at > now() THEN models ELSE ARRAY[]::text[] END,
+            'chatgpt_email', g.email, 'chatgpt_status', g.status,
+            'models', CASE WHEN models_expires_at > now() AND (kind <> 'openai_oauth' OR g.status = 'connected')
+                       THEN models ELSE ARRAY[]::text[] END,
             'model_names', CASE WHEN models_expires_at > now() THEN model_names ELSE '{}'::jsonb END,
             'model_efforts', CASE WHEN models_expires_at > now() THEN model_efforts ELSE '{}'::jsonb END)
-         FROM connections ORDER BY created_at, id",
+         FROM connections c LEFT JOIN chatgpt_registrations g ON g.connection_id = c.id ORDER BY created_at, id",
     )
     .fetch_all(&app.db)
     .await?;
@@ -161,6 +165,7 @@ pub async fn settings(State(app): State<App>) -> Result<Json<Value>> {
     let web_search_providers = crate::web_search::configured(&app).await?;
     Ok(Json(json!({
         "agents": agents, "connections": connections, "recent": recent,
+        "chatgpt_origin": app.chatgpt_callback.origin().ascii_serialization(),
         "web_search_providers": web_search_providers,
         "history_search_available": app.embeddings.is_some()
     })))
@@ -243,8 +248,11 @@ pub struct Connection {
 
 impl Connection {
     pub fn allowed(&self, app: &App) -> bool {
-        self.kind == "anthropic"
-            || parse_base(&self.base).is_some_and(|base| app.allowed_bases.contains(&base))
+        match self.kind.as_str() {
+            "anthropic" => true,
+            "openai_oauth" => self.base == chatgpt::BASE,
+            _ => parse_base(&self.base).is_some_and(|base| app.allowed_bases.contains(&base)),
+        }
     }
 }
 
@@ -263,6 +271,19 @@ struct ListedModel {
     display_name: Value,
     #[serde(default)]
     capabilities: Value,
+}
+
+#[derive(Deserialize)]
+struct ChatGptModelPage {
+    models: Vec<ChatGptModel>,
+}
+
+#[derive(Deserialize)]
+struct ChatGptModel {
+    slug: String,
+    #[serde(default)]
+    display_name: Value,
+    visibility: String,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -338,6 +359,28 @@ fn openai_efforts(model: &str) -> &'static [&'static str] {
 }
 
 impl ModelCatalog {
+    fn chatgpt(page: ChatGptModelPage) -> Self {
+        let mut catalog = Self::default();
+        for model in page.models {
+            if model.visibility == "list"
+                && !model.slug.is_empty()
+                && !model.slug.contains('\0')
+                && !catalog.names.contains_key(&model.slug)
+            {
+                catalog.insert(
+                    "openai_oauth",
+                    chatgpt::BASE,
+                    ListedModel {
+                        id: model.slug,
+                        display_name: model.display_name,
+                        capabilities: Value::Null,
+                    },
+                );
+            }
+        }
+        catalog
+    }
+
     fn insert(&mut self, kind: &str, base: &str, model: ListedModel) {
         let name = match kind {
             "anthropic" | "openai_oauth" => model
@@ -410,8 +453,18 @@ async fn fetch_models(app: &App, kind: &str, base: &str, key: &str) -> Result<Mo
             .send()
             .await
             .map_err(|_| failure())?;
+            if kind == "openai_oauth" && page.status() == StatusCode::UNAUTHORIZED {
+                return Err(Error(
+                    StatusCode::UNAUTHORIZED,
+                    "ChatGPT の接続が失効しました",
+                ));
+            }
             if !page.status().is_success() {
                 return Err(failure());
+            }
+            if kind == "openai_oauth" {
+                let page = page.json().await.map_err(|_| failure())?;
+                return Ok(ModelCatalog::chatgpt(page));
             }
             let page: ModelPage = page.json().await.map_err(|_| failure())?;
             for model in page.data {
@@ -437,20 +490,46 @@ async fn fetch_models(app: &App, kind: &str, base: &str, key: &str) -> Result<Mo
 }
 
 pub async fn refresh_models(app: &App, id: Uuid) -> Result<()> {
+    // Commit any rotated OAuth tokens before fetching models, even if that request fails.
+    let oauth_expired: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM connections c JOIN chatgpt_registrations g ON g.connection_id = c.id
+         WHERE c.id = $1 AND g.status = 'connected' AND (models_expires_at IS NULL OR models_expires_at <= now()))",
+    ).bind(id).fetch_one(&app.db).await?;
+    if oauth_expired {
+        match chatgpt::access_token(app, id).await {
+            Err(Error(StatusCode::NOT_FOUND, _)) => return Ok(()),
+            result => {
+                result?;
+            }
+        }
+    }
     let mut tx = app.db.begin().await?;
     // Expired rows are locked so concurrent requests share the same successful refresh.
     let expired: Option<Connection> = sqlx::query_as(
         "SELECT kind, base, secret, models, model_names, model_efforts FROM connections
          WHERE id = $1 AND (models_expires_at IS NULL OR models_expires_at <= now())
+           AND (kind <> 'openai_oauth' OR EXISTS (SELECT 1 FROM chatgpt_registrations
+                 WHERE connection_id = $1 AND status = 'connected'))
          FOR NO KEY UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(connection) = expired.filter(|connection| connection.allowed(app)) {
-        let key = unseal(app, &connection.secret)
-            .ok_or(Error(StatusCode::BAD_GATEWAY, "接続情報を復号できません"))?;
-        let models = fetch_models(app, &connection.kind, &connection.base, &key).await?;
+        let key = if connection.kind == "openai_oauth" {
+            chatgpt::cached_token(app, &mut tx, id).await?
+        } else {
+            unseal(app, &connection.secret)
+                .ok_or(Error(StatusCode::BAD_GATEWAY, "接続情報を復号できません"))?
+        };
+        let models = match fetch_models(app, &connection.kind, &connection.base, &key).await {
+            Err(Error(StatusCode::UNAUTHORIZED, message)) => {
+                chatgpt::reject_token(app, &mut tx, id, &key).await?;
+                tx.commit().await?;
+                return Err(Error(StatusCode::BAD_GATEWAY, message));
+            }
+            result => result?,
+        };
         sqlx::query(
             "UPDATE connections SET models = $2, model_names = $3, model_efforts = $4,
                     models_expires_at = clock_timestamp() + interval '1 hour'
@@ -500,16 +579,52 @@ pub async fn create_connection(
 }
 
 pub async fn remove_connection(State(app): State<App>, Path(id): Path<Uuid>) -> Result<StatusCode> {
+    let mut tx = app.db.begin().await?;
+    let kind: Option<String> =
+        sqlx::query_scalar("SELECT kind FROM connections WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if kind.as_deref() == Some("openai_oauth")
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM chatgpt_registrations WHERE connection_id = $1 AND credentials IS NOT NULL)",
+        ).bind(id).fetch_one(&mut *tx).await?
+    {
+        return Err(Error::bad("ChatGPT からログアウトしてから接続を削除してください"));
+    }
     sqlx::query("DELETE FROM connections WHERE id = $1")
         .bind(id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chatgpt_lists_visible_slugs_in_server_order() {
+        let catalog = ModelCatalog::chatgpt(
+            serde_json::from_value(json!({
+                "models": [
+                    {"slug": "gpt-6.2-sol", "display_name": "GPT-6.2 Sol", "visibility": "list"},
+                    {"slug": "hidden", "display_name": "Hidden", "visibility": "hide"},
+                    {"slug": "gpt-6.1-sol", "display_name": "GPT-6.1 Sol", "visibility": "list"}
+                ]
+            }))
+            .unwrap(),
+        );
+        assert_eq!(catalog.ids, ["gpt-6.2-sol", "gpt-6.1-sol"]);
+        assert_eq!(catalog.names["gpt-6.2-sol"], "GPT-6.2 Sol");
+        assert!(
+            catalog.efforts["gpt-6.2-sol"]
+                .options
+                .iter()
+                .any(|option| option == "high")
+        );
+    }
 
     #[test]
     fn openai_uses_model_ids_and_limits_effort_to_the_official_endpoint() {

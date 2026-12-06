@@ -43,6 +43,7 @@ services:
       APP_KEY_FILE: /data/connection.key
       ALLOWED_API_BASES: ${ALLOWED_API_BASES:-https://api.openai.com/v1}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      CHATGPT_LOOPBACK_PORT: ${PORT:-8080}
       TZ: ${TZ:-UTC}
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8080"

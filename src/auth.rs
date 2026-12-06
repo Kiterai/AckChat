@@ -64,7 +64,7 @@ pub async fn initialize(db: &PgPool) -> std::result::Result<(), Box<dyn std::err
     Ok(())
 }
 
-fn token_hash(headers: &HeaderMap) -> Option<Vec<u8>> {
+pub(crate) fn token_hash(headers: &HeaderMap) -> Option<Vec<u8>> {
     let token = headers
         .get(header::COOKIE)?
         .to_str()

@@ -132,8 +132,9 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
     .ok_or_else(Error::missing)?;
     let connection: Connection = sqlx::query_as(
         "SELECT kind, base, secret, model_efforts, model_names,
-                CASE WHEN models_expires_at > now() THEN models ELSE ARRAY[]::text[] END AS models
-             FROM connections WHERE id = $1",
+                CASE WHEN models_expires_at > now() AND (kind <> 'openai_oauth' OR g.status = 'connected')
+                     THEN models ELSE ARRAY[]::text[] END AS models
+             FROM connections c LEFT JOIN chatgpt_registrations g ON g.connection_id = c.id WHERE c.id = $1",
     )
     .bind(input.connection_id)
     .fetch_optional(&mut *tx)
@@ -153,10 +154,14 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
         .unwrap_or(&config::ModelEffort::default())
         .resolve(&input.effort)?
         .map(str::to_owned);
-    let key = config::unseal(&app, &connection.secret).ok_or(Error(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "接続情報を復号できません",
-    ))?;
+    let credential = if connection.kind == "openai_oauth" {
+        ProviderCredential::ChatGpt(input.connection_id)
+    } else {
+        ProviderCredential::ApiKey(config::unseal(&app, &connection.secret).ok_or(Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "接続情報を復号できません",
+        ))?)
+    };
     let is_first = input.session_id.is_none();
     let session_id = match input.session_id {
         Some(id) => {
@@ -287,7 +292,7 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
     let provider = Provider {
         app,
         connection,
-        key,
+        credential,
         model: input.model,
     };
     tokio::spawn(async move {
@@ -358,8 +363,13 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
 struct Provider {
     app: App,
     connection: Connection,
-    key: String,
+    credential: ProviderCredential,
     model: String,
+}
+
+enum ProviderCredential {
+    ApiKey(String),
+    ChatGpt(Uuid),
 }
 
 impl Provider {
@@ -535,6 +545,16 @@ impl Provider {
         output: &mut TurnOutput,
     ) -> std::result::Result<ToolRound, String> {
         let base = self.connection.base.trim_end_matches('/');
+        let access_token;
+        let key = match &self.credential {
+            ProviderCredential::ApiKey(key) => key,
+            ProviderCredential::ChatGpt(id) => {
+                access_token = crate::chatgpt::access_token(&self.app, *id)
+                    .await
+                    .map_err(|error| error.1.to_owned())?;
+                &access_token
+            }
+        };
         let request = if self.connection.kind == "anthropic" {
             let mut body = json!({
                 "model": self.model, "stream": true, "messages": messages,
@@ -561,7 +581,7 @@ impl Provider {
                 .http
                 .post(format!("{base}/messages"))
                 .header("anthropic-version", "2023-06-01")
-                .header("x-api-key", &self.key)
+                .header("x-api-key", key)
                 .json(&body)
         } else {
             let mut body =
@@ -586,7 +606,7 @@ impl Provider {
             self.app
                 .http
                 .post(format!("{base}/responses"))
-                .bearer_auth(&self.key)
+                .bearer_auth(key)
                 .json(&body)
         };
         let mut response = request
@@ -594,6 +614,40 @@ impl Provider {
             .await
             .map_err(|_| "モデルの接続先に到達できません")?;
         if !response.status().is_success() {
+            if let ProviderCredential::ChatGpt(id) = self.credential {
+                let status = response.status();
+                let request_id = response
+                    .headers()
+                    .get("x-request-id")
+                    .and_then(|value| value.to_str().ok());
+                let reference =
+                    request_id.map_or_else(String::new, |id| format!("、リクエスト ID: {id}"));
+                if status == StatusCode::UNAUTHORIZED {
+                    let mut tx = self
+                        .app
+                        .db
+                        .begin()
+                        .await
+                        .map_err(|_| "ChatGPT の接続状態を更新できません")?;
+                    crate::chatgpt::reject_token(&self.app, &mut tx, id, key)
+                        .await
+                        .map_err(|error| error.1.to_owned())?;
+                    tx.commit()
+                        .await
+                        .map_err(|_| "ChatGPT の接続状態を更新できません")?;
+                    return Err(format!(
+                        "ChatGPT への再ログインが必要です (HTTP {status}{reference})"
+                    ));
+                }
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    return Err(format!(
+                        "ChatGPT の利用上限に達しました。ChatGPT の利用状況を確認してください (HTTP {status}{reference})"
+                    ));
+                }
+                return Err(format!(
+                    "ChatGPT のリクエストに失敗しました (HTTP {status}{reference})"
+                ));
+            }
             return Err(format!(
                 "モデルの接続先がエラーを返しました (HTTP {})",
                 response.status().as_u16()

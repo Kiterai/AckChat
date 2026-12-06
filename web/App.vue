@@ -163,7 +163,8 @@ async function reloadSettings() {
   settings.value = await api('/agents')
 }
 
-function modelConnectionName({ kind, base }) {
+function modelConnectionName({ kind, base, id, chatgpt_email }) {
+  if (kind === 'openai_oauth') return `OpenAI (OAuth) — ${chatgpt_email ?? 'ChatGPT'} [${id.slice(0, 8)}]`
   const name = kind === 'anthropic' ? 'Anthropic' : 'OpenAI互換API'
   return `${name} (${base})`
 }
@@ -824,6 +825,9 @@ onUnmounted(() => {
       <div class="compose-area">
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="!agent || !model" class="muted">設定で API エージェントとモデル接続を追加すると送信できます。</p>
+        <p v-if="model?.connection.kind === 'openai_oauth'" class="muted">
+          ChatGPT プランを使用 · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">利用状況を管理</a>
+        </p>
         <form class="composer" :class="{ disabled: unavailable && !running }" @submit.prevent="send">
           <div class="compose-top">
             <span class="compose-setting" :class="{ muted: !currentGroup }"><Icon name="folder" />{{ currentGroup?.name ?? 'グループなし' }}</span>
@@ -897,6 +901,7 @@ onUnmounted(() => {
       @close="closeModal">
        <Settings v-if="modal === 'settings'" v-model:data-operation="dataOperation"
          :email="email" :agents="settings.agents" :connections="settings.connections"
+         :chatgpt-origin="settings.chatgpt_origin"
          :configured-search="settings.web_search_providers" :section="settingsSection"
          :reload="reloadSettings" :reload-library="reloadLibrary" @section="changeSettings" @account="email = $event" @logout="clearAccount" />
       <Search v-else-if="modal === 'search'" @select="navigateChat($event.session_id, $event.id, $event.role)" />

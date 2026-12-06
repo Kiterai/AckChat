@@ -1,5 +1,6 @@
 mod auth;
 mod chat;
+mod chatgpt;
 mod config;
 mod data;
 mod diagrams;
@@ -36,6 +37,7 @@ struct Services {
     http: reqwest::Client,
     cipher: XChaCha20Poly1305,
     secure_cookie: bool,
+    chatgpt_callback: reqwest::Url,
     allowed_bases: Vec<reqwest::Url>,
     password_workers: Arc<tokio::sync::Semaphore>,
     embeddings: Option<vector_search::Embeddings>,
@@ -133,6 +135,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             .build()?,
         cipher: config::load_cipher(&key_file)?,
         secure_cookie: std::env::var("COOKIE_SECURE").as_deref() == Ok("true"),
+        chatgpt_callback: chatgpt::callback_url()?,
         allowed_bases,
         password_workers: Arc::new(tokio::sync::Semaphore::new(2)),
         embeddings: vector_search::Embeddings::from_env()?,
@@ -170,6 +173,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .route("/connections", post(config::create_connection))
         .route("/connections/{id}", delete(config::remove_connection))
+        .route("/chatgpt/authorize", post(chatgpt::authorize))
+        .route("/chatgpt/{id}/sign-out", post(chatgpt::sign_out))
         .route("/web-search/{provider}", post(web_search::set_key))
         .route("/turns", post(chat::send))
         .route("/turns/{id}/stream", get(chat::stream))
@@ -185,6 +190,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let index = ServeFile::new(std::path::Path::new(&web_root).join("index.html"));
     let router = Router::new()
         .nest("/api", api)
+        .route(chatgpt::CALLBACK_PATH, get(chatgpt::callback))
         .route_service("/chat/{id}", index.clone())
         .route_service("/chat/{id}/{message}", index.clone())
         .route_service("/settings", index.clone())
