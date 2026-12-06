@@ -13,7 +13,9 @@ const summary = 'Compose での確認'
 const responseText = '途中の回答 完了'
 const stopPrompt = '応答を停止するリクエスト'
 const stoppedText = '停止前の回答'
+const fallbackPrompt = 'Chat Completions での応答を確認する'
 const requests = []
+const fallbackPaths = []
 let modelRequests = 0
 let cookie
 let stoppedStream
@@ -137,13 +139,22 @@ async function mockResponses(request, response) {
     return
   }
   assert.equal(request.method, 'POST')
-  assert.equal(request.url, '/v1/responses')
   assert.equal(request.headers.authorization, `Bearer ${apiKey}`)
   const chunks = await Array.fromAsync(request)
   const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  if (request.url === '/v1/chat/completions') {
+    await mockCompletions(body, response)
+    return
+  }
+  assert.equal(request.url, '/v1/responses')
   assert.equal(body.store, false)
   assert.equal(body.stream, true)
   requests.push(body)
+  if (body.input.some(message => message.content === fallbackPrompt)) {
+    fallbackPaths.push('responses')
+    response.writeHead(404).end()
+    return
+  }
   if (body.input.at(-1).content === '失敗するリクエスト') {
     response.writeHead(429).end()
     return
@@ -179,6 +190,43 @@ async function mockResponses(request, response) {
   }
   send({ type: 'response.completed' })
   response.end()
+}
+
+async function mockCompletions(body, response) {
+  assert.equal(body.stream, true)
+  assert.equal(body.model, 'verification-model')
+  assert.equal(body.messages.at(1).content, fallbackPrompt)
+  const send = (delta, finish_reason = null) => {
+    response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\r\n\r\n`)
+  }
+  response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  const last = body.messages.at(-1)
+  if (body.max_completion_tokens) {
+    assert.equal(last.role, 'user')
+    fallbackPaths.push('title')
+    send({ content: summary })
+    send({}, 'stop')
+  } else if (last.role === 'user') {
+    assert.equal(body.messages[0].content, 'Compose の検証')
+    assert.ok(body.tools.some(tool => tool.function?.name === 'get_model_info'))
+    fallbackPaths.push('chat')
+    send({ tool_calls: [{ index: 0, id: 'call_model', type: 'function', function: { name: 'get_model_info', arguments: '{' } }] })
+    send({ tool_calls: [{ index: 0, function: { arguments: '}' } }] })
+    send({}, 'tool_calls')
+  } else {
+    assert.equal(last.role, 'tool')
+    assert.equal(last.tool_call_id, 'call_model')
+    assert.equal(JSON.parse(last.content).model_id, body.model)
+    assert.deepEqual(body.messages.at(-2).tool_calls, [
+      { type: 'function', id: 'call_model', function: { name: 'get_model_info', arguments: '{}' } },
+    ])
+    fallbackPaths.push('continuation')
+    send({ content: '途中の回答' })
+    await delay(900)
+    send({ content: ' 完了' })
+    send({}, 'stop')
+  }
+  response.end('data: [DONE]\r\n\r\n')
 }
 
 async function submit(settings, prompt, session_id, parent_id, state = 'done', group_id, access = 'none') {
@@ -258,7 +306,7 @@ async function verifyChat() {
     method: 'POST', status: 201, body: connection,
   })
   await request('/api/agents', {
-    method: 'POST', status: 201, body: { name: '応答時の定義', backend: 'api', system_prompt: 'Compose の検証' },
+    method: 'POST', status: 201, body: { name: '応答時の定義', backend: 'api', system_prompt: 'Compose の検証', model_info: true },
   })
   await request('/api/groups', { method: 'POST', status: 400, body: { name: '   ' } })
   await request('/api/groups', { method: 'POST', status: 201, body: { name: '最初のフォルダ' } })
@@ -359,6 +407,10 @@ async function verifyChat() {
   for (const item of [outside, groupSearch, allSearch]) {
     await request(`/api/sessions/${item.session_id}`, { method: 'DELETE', status: 204 })
   }
+  const fallback = await submit(settings, fallbackPrompt, null, null)
+  await libraryWithSummary(fallback.session_id)
+  assert.deepEqual(fallbackPaths, ['responses', 'chat', 'continuation', 'responses', 'title'])
+  await request(`/api/sessions/${fallback.session_id}`, { method: 'DELETE', status: 204 })
   await verifyData()
   await verifyStop(settings)
   await request(`/api/agents/${settings.agents[0].id}`, {
@@ -408,7 +460,7 @@ try {
   } else {
     await login()
     await verifyChat()
-    console.log('PASS: production bundle, login, streaming Responses API, retry, branching, search, data transfer and failure handling')
+    console.log('PASS: production bundle, login, streaming Responses API and Chat Completions fallback, retry, branching, search, data transfer and failure handling')
   }
 } finally {
   mock.close()

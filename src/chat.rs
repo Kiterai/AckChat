@@ -22,6 +22,10 @@ use std::{
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+mod completions;
+
+const TOOL_CALL_LIMIT: usize = 8;
+
 #[derive(Deserialize)]
 pub struct Send {
     id: Uuid,
@@ -447,8 +451,9 @@ impl Provider {
             ));
         }
         let search_provider = agent.map(|agent| agent.web_search_provider.as_str());
-        let mut remaining_calls = 8;
-        for request in 1..=8 {
+        let mut use_completions = false;
+        let mut remaining_calls = TOOL_CALL_LIMIT;
+        for request in 1..=TOOL_CALL_LIMIT {
             let round = self
                 .stream_round(
                     &messages,
@@ -458,13 +463,14 @@ impl Provider {
                     &tools,
                     search_provider,
                     output,
+                    &mut use_completions,
                 )
                 .await?;
             let calls = round.calls(anthropic);
             if calls.is_empty() && !round.paused {
                 return Ok(());
             }
-            if calls.len() > remaining_calls || request == 8 {
+            if calls.len() > remaining_calls || request == TOOL_CALL_LIMIT {
                 return Err("ツール呼び出しの上限を超えました".into());
             }
             remaining_calls -= calls.len();
@@ -583,6 +589,7 @@ impl Provider {
         tools: &[Value],
         search_provider: Option<&str>,
         output: &mut TurnOutput,
+        use_completions: &mut bool,
     ) -> std::result::Result<ToolRound, String> {
         let base = self.connection.base.trim_end_matches('/');
         let access_token;
@@ -594,6 +601,20 @@ impl Provider {
                     .map_err(|error| error.1.to_owned())?;
                 &access_token
             }
+        };
+        let completion_request = || {
+            self.app
+                .http
+                .post(format!("{base}/chat/completions"))
+                .bearer_auth(key)
+                .json(&completions::request_body(
+                    &self.model,
+                    messages,
+                    instructions,
+                    tools,
+                    effort,
+                    turn.is_none(),
+                ))
         };
         let request = if self.connection.kind == "anthropic" {
             let mut body = json!({
@@ -623,6 +644,8 @@ impl Provider {
                 .header("anthropic-version", "2023-06-01")
                 .header("x-api-key", key)
                 .json(&body)
+        } else if *use_completions {
+            completion_request()
         } else {
             let mut body =
                 json!({ "model": self.model, "stream": true, "store": false, "input": messages });
@@ -653,6 +676,17 @@ impl Provider {
             .send()
             .await
             .map_err(|_| "モデルの接続先に到達できません")?;
+        if self.connection.kind != "anthropic"
+            && !*use_completions
+            && response.status() == StatusCode::NOT_FOUND
+        {
+            *use_completions = true;
+            drop(response);
+            response = completion_request()
+                .send()
+                .await
+                .map_err(|_| "モデルの接続先に到達できません")?;
+        }
         if !response.status().is_success() {
             if let ProviderCredential::ChatGpt(id) = self.credential {
                 let status = response.status();
@@ -694,6 +728,8 @@ impl Provider {
             ));
         }
         let mut round = ToolRound::default();
+        let mut completion_stream = completions::Stream::default();
+        let answer_start = output.answer.len();
         let mut pending = Vec::new();
         let mut event = String::new();
         let mut last_save = Instant::now() - Duration::from_secs(1);
@@ -717,7 +753,42 @@ impl Provider {
                 consumed += end + 1;
                 let line = line.strip_suffix(b"\r").unwrap_or(line);
                 if line.is_empty() {
-                    if let Ok(value) = serde_json::from_str::<Value>(&event) {
+                    if *use_completions {
+                        if event == "[DONE]" {
+                            finished = true;
+                        } else if let Ok(value) = serde_json::from_str::<Value>(&event) {
+                            let choice = &value["choices"][0];
+                            let delta = &choice["delta"];
+                            for text in [delta["content"].as_str(), delta["refusal"].as_str()]
+                                .into_iter()
+                                .flatten()
+                            {
+                                if !text.is_empty() {
+                                    output.answer.extend(text.chars().filter(|&ch| ch != '\0'));
+                                    dirty = true;
+                                }
+                            }
+                            match completion_stream.observe(
+                                delta,
+                                tools,
+                                &mut round,
+                                search_provider,
+                                output,
+                            ) {
+                                Ok(changed) => summaries_changed |= changed,
+                                Err(message) => failure = Some(message),
+                            }
+                            match choice["finish_reason"].as_str() {
+                                Some("stop") => finished = true,
+                                Some("tool_calls") if !round.items.is_empty() => finished = true,
+                                Some(_) => failure = Some("モデルが回答を完了できませんでした"),
+                                None if !value["error"].is_null() => {
+                                    failure = Some("モデルが回答を完了できませんでした")
+                                }
+                                None => (),
+                            }
+                        }
+                    } else if let Ok(value) = serde_json::from_str::<Value>(&event) {
                         let kind = value["type"].as_str().unwrap_or_default();
                         if !tools.is_empty() {
                             round.observe(kind, &value);
@@ -750,6 +821,9 @@ impl Provider {
                         }
                     }
                     event.clear();
+                    if *use_completions && (finished || failure.is_some()) {
+                        break;
+                    }
                 } else if let Some(data) = line.strip_prefix(b"data:") {
                     if !event.is_empty() {
                         event.push('\n');
@@ -791,6 +865,9 @@ impl Provider {
         }
         if !finished {
             return Err("回答の完了イベントを受信できませんでした".into());
+        }
+        if *use_completions {
+            completion_stream.finish(&mut round, tools, &output.answer[answer_start..])?;
         }
         Ok(round)
     }
@@ -1047,6 +1124,47 @@ impl ToolRound {
             .collect()
     }
 
+    fn record_summary(
+        summary_positions: &mut HashMap<usize, usize>,
+        index: usize,
+        item: &Value,
+        search_provider: Option<&str>,
+        output: &mut TurnOutput,
+    ) -> bool {
+        let Some((label, detail)) = tool_summary(item, search_provider) else {
+            return false;
+        };
+        let expansion = (item["name"] == "python_run")
+            .then(|| {
+                let input = tool_input(item);
+                let code = input["code"].as_str()?;
+                (code.len() <= workspace::SCRIPT_LIMIT).then(|| code.replace('\0', ""))
+            })
+            .flatten();
+        if let Some(&position) = summary_positions.get(&index) {
+            let summary = &mut output.tool_calls[position];
+            let mut changed = summary.label != label;
+            summary.label = label;
+            if detail.is_some() && summary.detail != detail {
+                summary.detail = detail;
+                changed = true;
+            }
+            if expansion.is_some() && summary.expansion != expansion {
+                summary.expansion = expansion;
+                changed = true;
+            }
+            return changed;
+        }
+        summary_positions.insert(index, output.tool_calls.len());
+        output.tool_calls.push(ToolSummary {
+            offset: output.answer.encode_utf16().count(),
+            label,
+            detail,
+            expansion,
+        });
+        true
+    }
+
     fn observe_summaries(
         &mut self,
         kind: &str,
@@ -1055,39 +1173,13 @@ impl ToolRound {
         output: &mut TurnOutput,
     ) -> bool {
         let mut record = |index, item: &Value| {
-            let Some((label, detail)) = tool_summary(item, search_provider) else {
-                return false;
-            };
-            let expansion = (item["name"] == "python_run")
-                .then(|| {
-                    let input = tool_input(item);
-                    let code = input["code"].as_str()?;
-                    (code.len() <= workspace::SCRIPT_LIMIT).then(|| code.replace('\0', ""))
-                })
-                .flatten();
-            if let Some(&position) = self.summary_positions.get(&index) {
-                let summary = &mut output.tool_calls[position];
-                let mut changed = summary.label != label;
-                summary.label = label;
-                if detail.is_some() && summary.detail != detail {
-                    summary.detail = detail;
-                    changed = true;
-                }
-                if expansion.is_some() && summary.expansion != expansion {
-                    summary.expansion = expansion;
-                    changed = true;
-                }
-                return changed;
-            }
-            self.summary_positions
-                .insert(index, output.tool_calls.len());
-            output.tool_calls.push(ToolSummary {
-                offset: output.answer.encode_utf16().count(),
-                label,
-                detail,
-                expansion,
-            });
-            true
+            Self::record_summary(
+                &mut self.summary_positions,
+                index,
+                item,
+                search_provider,
+                output,
+            )
         };
         match kind {
             "response.output_item.added" | "response.output_item.done" => value["output_index"]
