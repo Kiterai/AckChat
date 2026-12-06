@@ -204,6 +204,7 @@ article { margin: .75rem 0 1.7rem; }
 .tool-call { margin: .4rem 0; font-size: .85rem; overflow-wrap: anywhere; }
 .tool-call summary { cursor: pointer; }
 .tool-call pre { overflow: auto; max-height: 24rem; background: var(--panel); padding: .55rem; }
+.tool-error { white-space: pre-wrap; }
 .answer-files { display: flex; flex-wrap: wrap; gap: .5rem; list-style: none; padding: 0; }
 .answer-files li { min-width: 0; max-width: 100%; }
 .answer-files a { display: flex; align-items: center; gap: .5rem; padding: .5rem .7rem;

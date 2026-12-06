@@ -477,7 +477,7 @@ impl Provider {
             let mut results = Vec::new();
             for (index, call) in calls {
                 let name = call["name"].as_str().unwrap_or_default();
-                let result = if let Some(id) = turn
+                let mut result = if let Some(id) = turn
                     && agent.is_some_and(|agent| agent.python_enabled)
                     && is_workspace_tool(name)
                 {
@@ -486,26 +486,22 @@ impl Provider {
                     self.run_tool(agent, web_search_key.as_deref(), history_scope, call)
                         .await
                 };
+                let media = if name == "file_read" && result.get("media").is_some() {
+                    let media = workspace::media(&result, anthropic);
+                    if media.is_none() {
+                        result = json!({ "error": "Invalid media result" });
+                    }
+                    media
+                } else {
+                    None
+                };
                 if let Some(id) = turn
                     && let Some(&position) = round.summary_positions.get(&index)
+                    && output.tool_calls[position].update_from_result(call, &result)
                 {
-                    let summary = &mut output.tool_calls[position];
-                    if let Some(detail) = information_detail(call, &result) {
-                        summary.detail = Some(detail.replace('\0', ""));
-                        self.save(id, output).await?;
-                    } else if name == "file_edit"
-                        && let Some(diff) = result["diff"].as_str()
-                    {
-                        summary.expansion = Some(diff.replace('\0', ""));
-                        self.save(id, output).await?;
-                    }
+                    self.save(id, output).await?;
                 }
-                let content = if name == "file_read" && result.get("media").is_some() {
-                    workspace::media(&result, anthropic)
-                        .unwrap_or_else(|| json!("{\"error\":\"Invalid media result\"}"))
-                } else {
-                    Value::String(result.to_string())
-                };
+                let content = media.unwrap_or_else(|| Value::String(result.to_string()));
                 if anthropic {
                     let id = call["id"]
                         .as_str()
@@ -1026,6 +1022,44 @@ struct ToolSummary {
     detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     expansion: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+impl ToolSummary {
+    fn update_from_result(&mut self, call: &Value, result: &Value) -> bool {
+        if let Some(error) = result["error"].as_str() {
+            self.error = Some(error.replace('\0', ""));
+        } else if call["name"] == "python_run"
+            && let Some(code) = result["exit_code"]
+                .as_i64()
+                .filter(|&code| code != 0 || result["truncated"] == true)
+        {
+            let mut error = if result["truncated"] == true {
+                "出力が上限を超えたため Python の実行を中断しました".to_owned()
+            } else {
+                format!("Python が終了コード {code} で終了しました")
+            };
+            if let Some(output) = result["output"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                error.push('\n');
+                error.push_str(output);
+            }
+            self.error = Some(error.replace('\0', ""));
+        } else if let Some(detail) = information_detail(call, result) {
+            self.detail = Some(detail.replace('\0', ""));
+        } else if call["name"] == "file_edit"
+            && let Some(diff) = result["diff"].as_str()
+        {
+            self.expansion = Some(diff.replace('\0', ""));
+        } else {
+            return false;
+        }
+        true
+    }
 }
 
 fn tool_summary(item: &Value, search_provider: Option<&str>) -> Option<(String, Option<String>)> {
@@ -1141,6 +1175,12 @@ impl ToolRound {
                 (code.len() <= workspace::SCRIPT_LIMIT).then(|| code.replace('\0', ""))
             })
             .flatten();
+        let error = (item["type"] == "web_search_call" && item["status"] == "failed").then(|| {
+            item["error"]["message"]
+                .as_str()
+                .unwrap_or("組み込みの Web 検索に失敗しました")
+                .replace('\0', "")
+        });
         if let Some(&position) = summary_positions.get(&index) {
             let summary = &mut output.tool_calls[position];
             let mut changed = summary.label != label;
@@ -1153,6 +1193,10 @@ impl ToolRound {
                 summary.expansion = expansion;
                 changed = true;
             }
+            if error.is_some() && summary.error != error {
+                summary.error = error;
+                changed = true;
+            }
             return changed;
         }
         summary_positions.insert(index, output.tool_calls.len());
@@ -1161,6 +1205,7 @@ impl ToolRound {
             label,
             detail,
             expansion,
+            error,
         });
         true
     }
@@ -1172,6 +1217,26 @@ impl ToolRound {
         search_provider: Option<&str>,
         output: &mut TurnOutput,
     ) -> bool {
+        if kind == "content_block_start"
+            && value["content_block"]["type"] == "web_search_tool_result"
+            && value["content_block"]["content"]["type"] == "web_search_tool_result_error"
+        {
+            let block = &value["content_block"];
+            if let Some(id) = block["tool_use_id"].as_str()
+                && let Some(index) = self
+                    .items
+                    .iter()
+                    .position(|item| item["type"] == "server_tool_use" && item["id"] == id)
+                && let Some(&position) = self.summary_positions.get(&index)
+            {
+                let error = block["content"]["error_code"]
+                    .as_str()
+                    .unwrap_or("組み込みの Web 検索に失敗しました");
+                output.tool_calls[position].error = Some(error.replace('\0', ""));
+                return true;
+            }
+            return false;
+        }
         let mut record = |index, item: &Value| {
             Self::record_summary(
                 &mut self.summary_positions,
@@ -1270,6 +1335,63 @@ impl ToolRound {
 #[cfg(test)]
 mod tool_tests {
     use super::*;
+
+    #[test]
+    fn tool_errors_keep_the_call_label_and_expansion() {
+        let mut output = TurnOutput::default();
+        let mut positions = HashMap::new();
+        let read =
+            json!({"type": "tool_use", "name": "file_read", "input": {"path": "missing.txt"}});
+        let python = json!({"type": "tool_use", "name": "python_run", "input": {"code": "raise ValueError()"}});
+        ToolRound::record_summary(&mut positions, 0, &read, None, &mut output);
+        ToolRound::record_summary(&mut positions, 1, &python, None, &mut output);
+        assert!(
+            output.tool_calls[0].update_from_result(&read, &json!({"error": "File not found"}))
+        );
+        assert!(output.tool_calls[1].update_from_result(
+            &python,
+            &json!({"exit_code": 1, "output": "ValueError\n", "truncated": false})
+        ));
+        assert_eq!(
+            json!(output.tool_calls),
+            json!([
+                {"offset": 0, "label": "ファイル読込 read", "detail": "missing.txt", "error": "File not found"},
+                {"offset": 0, "label": "Python実行", "expansion": "raise ValueError()", "error": "Python が終了コード 1 で終了しました\nValueError"}
+            ])
+        );
+    }
+
+    #[test]
+    fn anthropic_native_search_attaches_an_error_to_the_matching_call() {
+        let mut output = TurnOutput::default();
+        let mut round = ToolRound::default();
+        for (index, block) in [
+            json!({"type": "server_tool_use", "id": "first", "name": "web_search"}),
+            json!({"type": "server_tool_use", "id": "second", "name": "web_search"}),
+            json!({
+                "type": "web_search_tool_result", "tool_use_id": "first",
+                "content": {"type": "web_search_tool_result_error", "error_code": "too_many_requests"}
+            }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let event = json!({"index": index, "content_block": block});
+            round.observe("content_block_start", &event);
+            assert!(round.observe_summaries(
+                "content_block_start",
+                &event,
+                Some("native"),
+                &mut output
+            ));
+        }
+        assert_eq!(output.tool_calls.len(), 2);
+        assert_eq!(
+            output.tool_calls[0].error.as_deref(),
+            Some("too_many_requests")
+        );
+        assert!(output.tool_calls[1].error.is_none());
+    }
 
     #[test]
     fn workspace_summaries_update_when_streamed_arguments_arrive() {

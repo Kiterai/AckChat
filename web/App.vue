@@ -889,10 +889,16 @@ onUnmounted(() => {
               <template v-for="(part, index) in answerParts(turn)" :key="index">
                 <MessageMarkdown v-if="part.text" :text="part.text" :running="turn.state === 'running'" />
                 <details v-if="part.call?.expansion != null" class="tool-call muted">
-                  <summary>{{ part.call.label }}{{ part.call.detail ? ` ${part.call.detail}` : '' }}</summary>
+                  <summary>
+                    {{ part.call.label }}{{ part.call.detail ? ` ${part.call.detail}` : '' }}
+                    <span v-if="part.call.error != null" class="error tool-error">エラー: {{ part.call.error }}</span>
+                  </summary>
                   <pre>{{ part.call.expansion }}</pre>
                 </details>
-                <p v-else-if="part.call" class="tool-call muted">{{ part.call.label }}{{ part.call.detail ? ` ${part.call.detail}` : '' }}</p>
+                <p v-else-if="part.call" class="tool-call muted">
+                  {{ part.call.label }}{{ part.call.detail ? ` ${part.call.detail}` : '' }}
+                  <span v-if="part.call.error != null" class="error tool-error">エラー: {{ part.call.error }}</span>
+                </p>
               </template>
               <div v-if="turn.state === 'running'" class="typing" role="status" aria-label="回答生成中"><span>・</span><span>・</span><span>・</span></div>
               <p v-if="turn.error" class="error" role="alert">{{ turn.error }}</p>
