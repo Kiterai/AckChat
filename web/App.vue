@@ -567,12 +567,13 @@ async function createGroup() {
     await api('/groups', 'POST', { name })
     if (modal.value === 'create-group') modal.value = ''
   } catch (failure) {
-    groupError.value = failure.message
+    if (failure.status === 401) report(failure)
+    else groupError.value = failure.message
     return
   } finally {
     creatingGroup.value = false
   }
-  await reloadLibrary()
+  await reloadLibrary().catch(report)
 }
 
 function editContext(event, item) {
