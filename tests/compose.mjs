@@ -14,6 +14,15 @@ const responseText = '途中の回答 完了'
 const stopPrompt = '応答を停止するリクエスト'
 const stoppedText = '停止前の回答'
 const fallbackPrompt = 'Chat Completions での応答を確認する'
+const toolHistoryPrompts = {
+  call: '履歴に残すツールを実行',
+  recent: '直近のTool Callを再現',
+  old: '古いTool Callを一覧とIDで参照',
+  sibling: '分岐外のTool Callを参照',
+  permanent: '古いTool Callも再現',
+  disabled: '参照ツールを無効にする',
+}
+let archivedRunId
 const requests = []
 const fallbackPaths = []
 let modelRequests = 0
@@ -181,6 +190,25 @@ async function mockResponses(request, response) {
     response.end()
     return
   }
+  const call = (name, args = {}) => {
+    const item = { type: 'function_call', name, call_id: `verify_${name}`, arguments: JSON.stringify(args) }
+    send({ type: 'response.output_item.done', output_index: 0, item })
+    send({ type: 'response.completed', response: { output: [item] } })
+    response.end()
+  }
+  if (!body.max_output_tokens && last.role === 'user') {
+    if (last.content === toolHistoryPrompts.call) return call('get_model_info')
+    if (last.content === toolHistoryPrompts.old) return call('list_tool_runs', { tool_name: 'get_model_info', limit: 1 })
+    if (last.content === toolHistoryPrompts.sibling) return call('read_tool_result', { run_id: archivedRunId })
+  }
+  if (last.call_id === 'verify_list_tool_runs') {
+    const { runs } = JSON.parse(last.output)
+    assert.equal(runs.length, 1)
+    assert.equal(runs[0].name, 'get_model_info')
+    assert.equal(runs[0].result_available, true)
+    archivedRunId = runs[0].run_id
+    return call('read_tool_result', { run_id: archivedRunId })
+  }
   if (body.max_output_tokens) {
     send({ type: 'response.output_text.delta', delta: summary })
   } else {
@@ -271,6 +299,44 @@ async function libraryWithSummary(id) {
     await delay(250)
   }
   throw new Error('the generated title did not replace the fallback')
+}
+
+async function verifyToolHistory(settings) {
+  const agent = settings.agents[0]
+  const configure = settings => request(`/api/agents/${agent.id}`, {
+    method: 'PATCH', status: 204, body: { ...agent, ...settings },
+  })
+  const input = prompt => requests.findLast(body => body.input.at(-1).content === prompt && !body.max_output_tokens).input
+  const output = name => requests.findLast(body => body.input.at(-1).call_id === `verify_${name}`).input.at(-1)
+  const root = await submit(settings, 'Tool Callの検証', null, null)
+  const first = await submit(settings, toolHistoryPrompts.call, root.session_id, root.turn_id)
+  const original = output('get_model_info')
+
+  await configure({ tool_context_turns: 1 })
+  const recent = await submit(settings, toolHistoryPrompts.recent, root.session_id, first.turn_id)
+  assert.deepEqual(input(toolHistoryPrompts.recent).slice(0, 5), [
+    ...input(toolHistoryPrompts.call),
+    { type: 'function_call', name: 'get_model_info', call_id: 'verify_get_model_info', arguments: '{}' },
+    original,
+  ])
+  await submit(settings, toolHistoryPrompts.old, root.session_id, recent.turn_id)
+  const old = input(toolHistoryPrompts.old)
+  assert.ok(!old.some(item => item.type === 'function_call_output'))
+  assert.ok(old.some(item => item.role === 'assistant' && item.content.includes(archivedRunId)))
+  assert.equal(output('read_tool_result').output, original.output)
+
+  await submit(settings, toolHistoryPrompts.sibling, root.session_id, root.turn_id)
+  assert.match(JSON.parse(output('read_tool_result').output).error, /not found on this conversation branch/)
+  await configure({ tool_context_turns: 0, tool_context_permanent: true })
+  await submit(settings, toolHistoryPrompts.permanent, root.session_id, recent.turn_id)
+  assert.ok(input(toolHistoryPrompts.permanent).some(item => item.output === original.output))
+
+  await configure({ tool_history_enabled: false })
+  await submit(settings, toolHistoryPrompts.disabled, root.session_id, first.turn_id)
+  const disabled = requests.findLast(body => body.input.at(-1).content === toolHistoryPrompts.disabled)
+  assert.ok(!disabled.tools.some(tool => ['list_tool_runs', 'read_tool_result'].includes(tool.name)))
+  await configure({})
+  await request(`/api/sessions/${root.session_id}`, { method: 'DELETE', status: 204 })
 }
 
 async function verifyStop(settings) {
@@ -423,6 +489,7 @@ async function verifyChat() {
   await libraryWithSummary(fallback.session_id)
   assert.deepEqual(fallbackPaths, ['responses', 'chat', 'continuation', 'responses', 'title'])
   await request(`/api/sessions/${fallback.session_id}`, { method: 'DELETE', status: 204 })
+  await verifyToolHistory(settings)
   await verifyData()
   await verifyStop(settings)
   await request(`/api/agents/${settings.agents[0].id}`, {

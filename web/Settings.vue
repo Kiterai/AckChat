@@ -62,6 +62,7 @@ function openAgent(item) {
   agent.value = {
     id: null, name: '', backend: 'api', system_prompt: '', time_info: false, model_info: false,
     python_enabled: false,
+    tool_context_turns: 0, tool_context_permanent: false, tool_history_enabled: true,
     web_search_enabled: false, web_search_provider: props.configuredSearch?.[0] ?? 'native', ...item,
   }
 }
@@ -86,10 +87,13 @@ async function action(operation) {
 
 function saveAgent() {
   action(async () => {
-    const { id, name, backend, system_prompt, time_info, model_info, python_enabled, web_search_enabled, web_search_provider } = agent.value
+    const { id, name, backend, system_prompt, time_info, model_info, python_enabled, web_search_enabled, web_search_provider,
+      tool_context_turns, tool_context_permanent, tool_history_enabled } = agent.value
     await api(id ? `/agents/${id}` : '/agents', id ? 'PATCH' : 'POST', {
       name, backend, system_prompt: backend === 'api' ? system_prompt : '',
       time_info, model_info, python_enabled, web_search_enabled, web_search_provider,
+      tool_context_turns: tool_context_turns === '' ? 0 : tool_context_turns,
+      tool_context_permanent, tool_history_enabled,
     })
     agent.value = null
     await props.reload()
@@ -238,7 +242,23 @@ async function importData(event) {
             <select v-model="agent.backend"><option v-for="(name, id) in backends" :key="id" :value="id">{{ name }}</option></select>
           </label>
           <template v-else>
-            <label class="multiline"><span>システムプロンプト</span><textarea v-model="agent.system_prompt" rows="4"></textarea></label>
+             <label class="multiline"><span>システムプロンプト</span><textarea v-model="agent.system_prompt" rows="4"></textarea></label>
+             <div class="web-search-setting">
+               <span>Tool Callの<br>コンテキスト保持</span>
+               <div>
+                 <label class="web-search-controls">
+                   直近
+                   <input v-model="agent.tool_context_permanent" type="checkbox" role="switch" aria-label="Tool Callのコンテキストを永続保持">
+                   永続
+                 </label>
+                 <label>
+                   <input v-model.number="agent.tool_context_turns" type="number" min="0" max="2147483647" step="1"
+                     :disabled="agent.tool_context_permanent" required aria-label="Tool Callのコンテキストを保持するターン数">
+                   ターン
+                 </label>
+               </div>
+             </div>
+             <label class="switch-row"><span>過去のTool Call結果の参照</span><input v-model="agent.tool_history_enabled" type="checkbox" role="switch"></label>
             <div class="web-search-setting">
               <label for="agent-web-search">Web検索</label>
               <div class="web-search-controls">

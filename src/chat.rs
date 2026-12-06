@@ -23,6 +23,7 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 mod completions;
+mod tool_history;
 
 const TOOL_CALL_LIMIT: usize = 8;
 
@@ -129,7 +130,9 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
     }
     refresh?;
     let agent: Agent = sqlx::query_as(
-        "SELECT name, backend, system_prompt, time_info, model_info, web_search_enabled, web_search_provider, python_enabled
+        "SELECT name, backend, system_prompt, time_info, model_info,
+                web_search_enabled, web_search_provider, python_enabled,
+                tool_context_turns, tool_context_permanent, tool_history_enabled
          FROM agents WHERE id = $1",
     )
     .bind(input.agent_id)
@@ -250,14 +253,16 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
             group_id,
         })
     };
-    let path: Vec<(String, String)> = if let Some(parent) = input.parent_id {
-        let rows = sqlx::query_as(
-            "WITH RECURSIVE path AS (
-                SELECT id, parent_id, ordinal, prompt, answer FROM turns WHERE session_id = $1 AND id = $2
-                UNION ALL
-                SELECT t.id, t.parent_id, t.ordinal, t.prompt, t.answer FROM turns t JOIN path p ON t.id = p.parent_id
-             ) SELECT prompt, answer FROM path ORDER BY ordinal")
-            .bind(session_id).bind(parent).fetch_all(&mut *tx).await?;
+    let path = if let Some(parent) = input.parent_id {
+        let rows = tool_history::path(
+            &mut tx,
+            session_id,
+            parent,
+            input.connection_id,
+            &input.model,
+            (!agent.tool_context_permanent).then_some(agent.tool_context_turns),
+        )
+        .await?;
         if rows.is_empty() {
             return Err(Error::bad("分岐元が無効です"));
         }
@@ -268,7 +273,9 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
     let snapshot = json!({
         "id": input.agent_id, "name": agent.name, "backend": agent.backend, "system_prompt": agent.system_prompt,
         "time_info": agent.time_info, "model_info": agent.model_info, "python_enabled": agent.python_enabled,
-        "web_search_enabled": agent.web_search_enabled, "web_search_provider": agent.web_search_provider
+        "web_search_enabled": agent.web_search_enabled, "web_search_provider": agent.web_search_provider,
+        "tool_context_turns": agent.tool_context_turns, "tool_context_permanent": agent.tool_context_permanent,
+        "tool_history_enabled": agent.tool_history_enabled
     });
     let model_display_name = connection
         .model_names
@@ -288,16 +295,10 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
         app.library_changes.send_replace(());
     }
 
-    let mut messages = Vec::new();
-    for (prompt, answer) in path {
-        if !prompt.is_empty() {
-            messages.push(json!({ "role": "user", "content": prompt }));
-        }
-        if !answer.is_empty() {
-            messages.push(json!({ "role": "assistant", "content": answer }));
-        }
-    }
-    messages.push(json!({ "role": "user", "content": input.prompt }));
+    let context = tool_history::Context {
+        path,
+        prompt: input.prompt,
+    };
     let provider = Provider {
         app,
         connection,
@@ -312,7 +313,7 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
             biased;
             _ = active.stop.notified() => None,
             result = provider.generate(
-                messages,
+                &context,
                 &agent.system_prompt,
                 effort.as_deref(),
                 Some(input.id),
@@ -347,7 +348,7 @@ pub async fn send(State(app): State<App>, Json(input): Json<Send>) -> Result<Jso
         drop(active);
         if is_first {
             let title = if matches!(result, Some(Ok(()))) {
-                tokio::time::timeout(Duration::from_secs(20), provider.title(&input.prompt))
+                tokio::time::timeout(Duration::from_secs(20), provider.title(&context.prompt))
                     .await
                     .ok()
                     .flatten()
@@ -391,7 +392,7 @@ enum ProviderCredential {
 impl Provider {
     async fn generate(
         &self,
-        mut messages: Vec<Value>,
+        context: &tool_history::Context,
         instructions: &str,
         effort: Option<&str>,
         turn: Option<Uuid>,
@@ -437,6 +438,10 @@ impl Provider {
         if agent.is_some_and(|agent| agent.python_enabled) && turn.is_some() {
             tools.extend(workspace_tools(anthropic));
         }
+        let tool_history_path = agent.filter(|agent| agent.tool_history_enabled).map(|_| {
+            tools.extend(tool_history::tools(anthropic));
+            context.turn_ids()
+        });
         if history_scope.is_some() {
             tools.push(function_tool(
                 anthropic,
@@ -452,11 +457,16 @@ impl Provider {
         }
         let search_provider = agent.map(|agent| agent.web_search_provider.as_str());
         let mut use_completions = false;
+        let mut format = if anthropic { "anthropic" } else { "responses" };
+        let mut messages = context.messages(format);
+        let mut turn_start = messages.len();
+        let mut had_tools = false;
         let mut remaining_calls = TOOL_CALL_LIMIT;
         for request in 1..=TOOL_CALL_LIMIT {
-            let round = self
+            let answer_start = output.answer.len();
+            let mut round = self
                 .stream_round(
-                    &messages,
+                    &mut messages,
                     instructions,
                     effort,
                     turn,
@@ -464,12 +474,51 @@ impl Provider {
                     search_provider,
                     output,
                     &mut use_completions,
+                    context,
+                    &mut turn_start,
                 )
                 .await?;
+            if use_completions {
+                format = "completions";
+            }
             let calls = round.calls(anthropic);
+            let runs = if let Some(id) = turn {
+                let (seen, runs) =
+                    tool_history::record_round(&self.app.db, id, &round.items, search_provider)
+                        .await
+                        .map_err(tool_history_error)?;
+                had_tools |= seen;
+                runs
+            } else {
+                Vec::new()
+            };
             if calls.is_empty() && !round.paused {
+                if let Some(id) = turn
+                    && had_tools
+                {
+                    if round.items.is_empty() && output.answer.len() > answer_start {
+                        let answer = &output.answer[answer_start..];
+                        if anthropic {
+                            round.items.push(json!({ "type": "text", "text": answer }));
+                        } else {
+                            round
+                                .items
+                                .push(json!({ "role": "assistant", "content": answer }));
+                        }
+                    }
+                    round.append_to(&mut messages, Vec::new(), anthropic);
+                    tool_history::save_transcript(
+                        &self.app.db,
+                        id,
+                        format,
+                        &messages[turn_start..],
+                    )
+                    .await
+                    .map_err(tool_history_error)?;
+                }
                 return Ok(());
             }
+            had_tools |= !calls.is_empty() || round.paused;
             if calls.len() > remaining_calls || request == TOOL_CALL_LIMIT {
                 return Err("ツール呼び出しの上限を超えました".into());
             }
@@ -483,10 +532,18 @@ impl Provider {
                 {
                     workspace.run(&self.app, id, name, tool_input(call)).await
                 } else {
-                    self.run_tool(agent, web_search_key.as_deref(), history_scope, call)
-                        .await
+                    self.run_tool(
+                        agent,
+                        web_search_key.as_deref(),
+                        history_scope,
+                        tool_history_path.as_deref(),
+                        call,
+                    )
+                    .await
                 };
-                let media = if name == "file_read" && result.get("media").is_some() {
+                let media = if matches!(name, "file_read" | tool_history::READ)
+                    && result.get("media").is_some()
+                {
                     let media = workspace::media(&result, anthropic);
                     if media.is_none() {
                         result = json!({ "error": "Invalid media result" });
@@ -495,6 +552,11 @@ impl Provider {
                 } else {
                     None
                 };
+                if let Some(Some(id)) = runs.get(index) {
+                    tool_history::finish(&self.app.db, *id, &result)
+                        .await
+                        .map_err(tool_history_error)?;
+                }
                 if let Some(id) = turn
                     && let Some(&position) = round.summary_positions.get(&index)
                     && output.tool_calls[position].update_from_result(call, &result)
@@ -519,15 +581,7 @@ impl Provider {
                     );
                 }
             }
-            if anthropic {
-                messages.push(json!({ "role": "assistant", "content": round.items }));
-                if !results.is_empty() {
-                    messages.push(json!({ "role": "user", "content": results }));
-                }
-            } else {
-                messages.extend(round.items);
-                messages.extend(results);
-            }
+            round.append_to(&mut messages, results, anthropic);
         }
         Err("ツール呼び出しの上限を超えました".into())
     }
@@ -537,6 +591,7 @@ impl Provider {
         agent: Option<&Agent>,
         web_search_key: Option<&str>,
         history_scope: Option<HistoryScope>,
+        tool_history_path: Option<&[Uuid]>,
         call: &Value,
     ) -> Value {
         let Some(agent) = agent else {
@@ -572,13 +627,18 @@ impl Provider {
                 let query = input["query"].as_str().unwrap_or_default();
                 crate::search::history_tool(&self.app, query, scope).await
             }
+            name @ (tool_history::LIST | tool_history::READ)
+                if let Some(path) = tool_history_path =>
+            {
+                tool_history::run(&self.app.db, path, name, &tool_input(call)).await
+            }
             _ => json!({ "error": "Tool is disabled" }),
         }
     }
 
     async fn stream_round(
         &self,
-        messages: &[Value],
+        messages: &mut Vec<Value>,
         instructions: &str,
         effort: Option<&str>,
         turn: Option<Uuid>,
@@ -586,6 +646,8 @@ impl Provider {
         search_provider: Option<&str>,
         output: &mut TurnOutput,
         use_completions: &mut bool,
+        context: &tool_history::Context,
+        turn_start: &mut usize,
     ) -> std::result::Result<ToolRound, String> {
         let base = self.connection.base.trim_end_matches('/');
         let access_token;
@@ -598,7 +660,7 @@ impl Provider {
                 &access_token
             }
         };
-        let completion_request = || {
+        let completion_request = |messages: &[Value]| {
             self.app
                 .http
                 .post(format!("{base}/chat/completions"))
@@ -641,7 +703,7 @@ impl Provider {
                 .header("x-api-key", key)
                 .json(&body)
         } else if *use_completions {
-            completion_request()
+            completion_request(messages)
         } else {
             let mut body =
                 json!({ "model": self.model, "stream": true, "store": false, "input": messages });
@@ -650,10 +712,19 @@ impl Provider {
             }
             if !tools.is_empty() {
                 body["tools"] = json!(tools);
+                let mut include = Vec::new();
                 if base == "https://api.openai.com/v1"
                     && tools.iter().any(|tool| tool["type"] == "function")
                 {
-                    body["include"] = json!(["reasoning.encrypted_content"]);
+                    include.push("reasoning.encrypted_content");
+                }
+                if (base == "https://api.openai.com/v1" || self.connection.kind == "openai_oauth")
+                    && tools.iter().any(|tool| tool["type"] == "web_search")
+                {
+                    include.push("web_search_call.action.sources");
+                }
+                if !include.is_empty() {
+                    body["include"] = json!(include);
                 }
             }
             if turn.is_none() {
@@ -678,7 +749,12 @@ impl Provider {
         {
             *use_completions = true;
             drop(response);
-            response = completion_request()
+            let mut fallback = context.messages("completions");
+            let fallback_start = fallback.len();
+            fallback.extend(messages.drain(*turn_start..));
+            *messages = fallback;
+            *turn_start = fallback_start;
+            response = completion_request(messages)
                 .send()
                 .await
                 .map_err(|_| "モデルの接続先に到達できません")?;
@@ -888,7 +964,10 @@ impl Provider {
         let prompt: String = prompt.chars().take(2000).collect();
         let mut output = TurnOutput::default();
         self.generate(
-            vec![json!({ "role": "user", "content": prompt })],
+            &tool_history::Context {
+                path: Vec::new(),
+                prompt,
+            },
             "次の会話の短いタイトルを、本文と同じ言語で1行だけ返してください。",
             None,
             None,
@@ -910,6 +989,11 @@ impl Provider {
             .collect();
         (!title.is_empty()).then_some(title)
     }
+}
+
+fn tool_history_error(error: sqlx::Error) -> String {
+    eprintln!("tool history: {error}");
+    "ツールの実行履歴を保存できません".into()
 }
 
 fn function_tool(anthropic: bool, name: &str, description: &str, schema: Value) -> Value {
@@ -1106,6 +1190,8 @@ fn tool_summary(item: &Value, search_provider: Option<&str>) -> Option<(String, 
         "get_current_time" => ("時刻取得:".to_owned(), None),
         "get_model_info" => ("モデル取得:".to_owned(), None),
         "search_conversation_history" => ("過去の会話を検索".to_owned(), None),
+        tool_history::LIST => ("過去のTool Callを検索".to_owned(), None),
+        tool_history::READ => ("過去のTool Call結果を取得".to_owned(), None),
         "python_run" => ("Python実行".to_owned(), None),
         "file_read" => ("ファイル読込 read".to_owned(), workspace_path_detail(item)),
         "file_grep" => ("ファイル読込 grep".to_owned(), workspace_path_detail(item)),
@@ -1145,6 +1231,20 @@ struct ToolRound {
 }
 
 impl ToolRound {
+    fn append_to(self, messages: &mut Vec<Value>, results: Vec<Value>, anthropic: bool) {
+        if anthropic {
+            if !self.items.is_empty() {
+                messages.push(json!({ "role": "assistant", "content": self.items }));
+            }
+            if !results.is_empty() {
+                messages.push(json!({ "role": "user", "content": results }));
+            }
+        } else {
+            messages.extend(self.items);
+            messages.extend(results);
+        }
+    }
+
     fn calls(&self, anthropic: bool) -> Vec<(usize, &Value)> {
         let kind = if anthropic {
             "tool_use"

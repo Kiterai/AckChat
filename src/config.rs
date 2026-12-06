@@ -87,6 +87,12 @@ pub struct Agent {
     pub backend: String,
     pub system_prompt: String,
     #[serde(default)]
+    pub tool_context_turns: i32,
+    #[serde(default)]
+    pub tool_context_permanent: bool,
+    #[serde(default = "default_tool_history_enabled")]
+    pub tool_history_enabled: bool,
+    #[serde(default)]
     pub time_info: bool,
     #[serde(default)]
     pub model_info: bool,
@@ -102,6 +108,10 @@ fn default_web_search_provider() -> String {
     "tavily".into()
 }
 
+fn default_tool_history_enabled() -> bool {
+    true
+}
+
 impl Agent {
     fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty()
@@ -112,6 +122,11 @@ impl Agent {
             )
         {
             return Err(Error::bad("エージェント名とバックエンドを確認してください"));
+        }
+        if self.tool_context_turns < 0 {
+            return Err(Error::bad(
+                "Tool Callのコンテキスト保持は0ターン以上にしてください",
+            ));
         }
         if !matches!(
             self.web_search_provider.as_str(),
@@ -177,8 +192,9 @@ pub async fn create_agent(State(app): State<App>, Json(agent): Json<Agent>) -> R
     agent.validate()?;
     sqlx::query(
         "INSERT INTO agents (id, name, backend, system_prompt, time_info, model_info,
-                              web_search_enabled, web_search_provider, python_enabled)
-                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                               web_search_enabled, web_search_provider, python_enabled,
+                               tool_context_turns, tool_context_permanent, tool_history_enabled)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(Uuid::new_v4())
     .bind(agent.name.trim())
@@ -189,6 +205,9 @@ pub async fn create_agent(State(app): State<App>, Json(agent): Json<Agent>) -> R
     .bind(agent.backend == "api" && agent.web_search_enabled)
     .bind(agent.web_search_provider)
     .bind(agent.backend == "api" && agent.python_enabled)
+    .bind(agent.tool_context_turns)
+    .bind(agent.tool_context_permanent)
+    .bind(agent.tool_history_enabled)
     .execute(&app.db)
     .await?;
     Ok(StatusCode::CREATED)
@@ -204,7 +223,8 @@ pub async fn update_agent(
         "UPDATE agents SET name = $2, backend = $3, system_prompt = $4,
                            time_info = $5, model_info = $6,
                             web_search_enabled = $7, web_search_provider = $8,
-                            python_enabled = $9 WHERE id = $1",
+                             python_enabled = $9, tool_context_turns = $10,
+                             tool_context_permanent = $11, tool_history_enabled = $12 WHERE id = $1",
     )
     .bind(id)
     .bind(agent.name.trim())
@@ -215,6 +235,9 @@ pub async fn update_agent(
     .bind(agent.backend == "api" && agent.web_search_enabled)
     .bind(agent.web_search_provider)
     .bind(agent.backend == "api" && agent.python_enabled)
+    .bind(agent.tool_context_turns)
+    .bind(agent.tool_context_permanent)
+    .bind(agent.tool_history_enabled)
     .execute(&app.db)
     .await?
     .rows_affected()
