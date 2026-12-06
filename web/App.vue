@@ -61,6 +61,9 @@ function fileSize(bytes) {
 }
 
 const modal = ref('')
+const groupName = ref('')
+const groupError = ref('')
+const creatingGroup = ref(false)
 const settingsSection = ref('agents')
 const dataOperation = ref('')
 const filter = ref('')
@@ -364,6 +367,7 @@ function changeSettings(section) {
 }
 
 function closeModal() {
+  if (modal.value === 'create-group' && creatingGroup.value) return
   if (modal.value !== 'settings') {
     modal.value = ''
   } else if (history.state?.chatLocation) {
@@ -546,6 +550,29 @@ async function libraryAction(path, method, data) {
   } catch (failure) {
     report(failure)
   }
+}
+
+function openGroupDialog() {
+  groupName.value = ''
+  groupError.value = ''
+  modal.value = 'create-group'
+}
+
+async function createGroup() {
+  const name = groupName.value.trim()
+  if (!name || creatingGroup.value) return
+  creatingGroup.value = true
+  groupError.value = ''
+  try {
+    await api('/groups', 'POST', { name })
+    if (modal.value === 'create-group') modal.value = ''
+  } catch (failure) {
+    groupError.value = failure.message
+    return
+  } finally {
+    creatingGroup.value = false
+  }
+  await reloadLibrary()
 }
 
 function editContext(event, item) {
@@ -805,7 +832,7 @@ onUnmounted(() => {
         <div class="bar"><h1>AckChat</h1><button class="icon-button" :aria-label="dark ? 'ライトモード' : 'ダークモード'" @click="dark = !dark"><Icon :name="dark ? 'sun' : 'moon'" /></button></div>
         <hr>
         <button class="nav-button" @click="newChat()"><Icon name="edit" /> 新規チャット</button>
-        <button class="nav-button" @click="libraryAction('/groups', 'POST')"><Icon name="folder" /> 新規チャットフォルダ</button>
+        <button class="nav-button" @click="openGroupDialog"><Icon name="folder" /> 新規チャットフォルダ</button>
         <button class="nav-button" @click="modal = 'search'"><Icon name="search" /> 検索</button>
         <hr>
         <h2 id="library-heading">チャット一覧</h2>
@@ -963,7 +990,7 @@ onUnmounted(() => {
       <button @click="togglePin(context.item)">{{ context.item.pinned ? 'ピン留めを外す' : 'ピン留め' }}</button>
       <button @click="beginRename(context.item)">名前を変更</button><button @click="removeItem(context.item)">削除</button>
     </div>
-    <Modal v-if="modal" :key="modal" :title="{ settings: '設定', search: '検索', detail: '応答の詳細', agent: 'エージェントを選択', model: 'モデルを選択' }[modal]"
+    <Modal v-if="modal" :key="modal" :title="{ settings: '設定', search: '検索', detail: '応答の詳細', agent: 'エージェントを選択', model: 'モデルを選択', 'create-group': '新規チャットフォルダの作成' }[modal]"
       @close="closeModal">
        <Settings v-if="modal === 'settings'" v-model:data-operation="dataOperation"
          :email="email" :agents="settings.agents" :connections="settings.connections"
@@ -971,6 +998,15 @@ onUnmounted(() => {
          :configured-search="settings.web_search_providers" :section="settingsSection"
          :reload="reloadSettings" :reload-library="reloadLibrary" @section="changeSettings" @account="email = $event" @logout="clearAccount" />
       <Search v-else-if="modal === 'search'" @select="navigateChat($event.session_id, $event.id, $event.role)" />
+      <form v-else-if="modal === 'create-group'" class="group-form" @submit.prevent="createGroup">
+        <input v-model="groupName" type="text" autofocus placeholder="フォルダ名..." aria-label="フォルダ名"
+          :readonly="creatingGroup">
+        <p v-if="groupError" class="error" role="alert">{{ groupError }}</p>
+        <div class="settings-actions">
+          <button type="submit" :disabled="!groupName.trim() || creatingGroup">OK</button>
+          <button type="button" class="danger" :disabled="creatingGroup" @click="closeModal">キャンセル</button>
+        </div>
+      </form>
       <template v-else-if="modal === 'detail'">
         <dl>
           <dt>エージェント応答日時</dt>

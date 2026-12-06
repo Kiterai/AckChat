@@ -260,11 +260,13 @@ async function verifyChat() {
   await request('/api/agents', {
     method: 'POST', status: 201, body: { name: '応答時の定義', backend: 'api', system_prompt: 'Compose の検証' },
   })
-  await request('/api/groups', { method: 'POST', status: 201 })
+  await request('/api/groups', { method: 'POST', status: 400, body: { name: '   ' } })
+  await request('/api/groups', { method: 'POST', status: 201, body: { name: '最初のフォルダ' } })
   const [folder] = await request('/api/library')
-  assert.match(folder.name, /^新しいチャットフォルダ\d{8}$/)
-  await request('/api/groups', { method: 'POST', status: 201 })
+  assert.equal(folder.name, '最初のフォルダ')
+  await request('/api/groups', { method: 'POST', status: 201, body: { name: '次のフォルダ' } })
   const [newFolder, previousFolder] = await request('/api/library')
+  assert.equal(newFolder.name, '次のフォルダ')
   assert.equal(previousFolder.id, folder.id)
   const pin = (id, pinned) => request('/api/pin', { method: 'POST', status: 204, body: { id, pinned } })
   await pin(folder.id, true)

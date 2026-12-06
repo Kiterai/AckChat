@@ -63,20 +63,17 @@ pub async fn first_position(
     .await?)
 }
 
-pub async fn create_group(State(app): State<App>) -> Result<StatusCode> {
+pub async fn create_group(State(app): State<App>, Json(input): Json<Name>) -> Result<StatusCode> {
+    let name = checked_name(&input.name)?;
     let mut tx = app.db.begin().await?;
     lock(&mut tx).await?;
-    let zone = std::env::var("TZ").unwrap_or_else(|_| "UTC".into());
     let position = first_position(&mut tx, None, false).await?;
-    sqlx::query(
-        "INSERT INTO session_groups (id, name, position)
-         VALUES ($1, '新しいチャットフォルダ' || to_char(now() AT TIME ZONE $2::text, 'YYYYMMDD'), $3)",
-    )
-    .bind(Uuid::new_v4())
-    .bind(zone)
-    .bind(position)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("INSERT INTO session_groups (id, name, position) VALUES ($1, $2, $3)")
+        .bind(Uuid::new_v4())
+        .bind(name)
+        .bind(position)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     app.library_changes.send_replace(());
     Ok(StatusCode::CREATED)
@@ -87,11 +84,16 @@ pub struct Name {
     name: String,
 }
 
-async fn rename(app: &App, id: Uuid, name: &str, query: &str) -> Result<StatusCode> {
+fn checked_name(name: &str) -> Result<&str> {
     let name = name.trim();
-    if name.is_empty() || name.chars().count() > 160 {
+    if name.is_empty() || name.contains('\0') || name.chars().count() > 160 {
         return Err(Error::bad("名前は1～160文字で入力してください"));
     }
+    Ok(name)
+}
+
+async fn rename(app: &App, id: Uuid, name: &str, query: &str) -> Result<StatusCode> {
+    let name = checked_name(name)?;
     if sqlx::query(query)
         .bind(id)
         .bind(name)
