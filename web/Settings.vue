@@ -251,7 +251,7 @@ async function importData(event) {
                    <input v-model="agent.tool_context_permanent" type="checkbox" role="switch" aria-label="Tool Callのコンテキストを永続保持">
                    永続
                  </label>
-                 <label>
+                 <label class="web-search-controls">
                    <input v-model.number="agent.tool_context_turns" type="number" min="0" max="2147483647" step="1"
                      :disabled="agent.tool_context_permanent" required aria-label="Tool Callのコンテキストを保持するターン数">
                    ターン

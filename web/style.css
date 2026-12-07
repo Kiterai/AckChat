@@ -300,7 +300,7 @@ dialog::backdrop { background: rgb(0 0 0 / .38); }
 .settings nav button:hover, .settings nav button[aria-pressed="true"] { background: var(--surface); }
 .settings-content { min-width: 0; container-type: inline-size; }
 .settings-content > h3:first-child { margin-top: 0; }
-.web-search-setting, .web-search-controls { display: flex; align-items: center; gap: .5rem; }
+.web-search-setting, .settings .web-search-controls { display: flex; align-items: center; gap: .5rem; }
 .web-search-setting { justify-content: space-between; }
 .web-search-setting label { white-space: nowrap; }
 .web-search-controls, .web-search-controls select { min-width: 0; }
