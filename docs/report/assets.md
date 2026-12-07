@@ -14,4 +14,6 @@
 
 成果物カードの文書・テキスト文書・画像アイコンは `web/Icon.vue` に SVG のパスを手書きで作成しています。圧縮ファイルには既存のアーカイブアイコンを使います。
 
+会話ツリーの小円と接続線は、`web/style.css` の CSS の枠線で描画しています。
+
 `web/public/chatgpt-logo.svg` は OpenAI の [Sign in with ChatGPT サインインボタン例](https://developers.openai.com/siwc/website) で使用されている[黒い ChatGPT ロゴ](https://developers.openai.com/assets/siwc/sign-in-buttons/chatgpt-logo-black.svg)を取得し、変更せずに使用しています。ロゴは OpenAI の商標です。

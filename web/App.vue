@@ -97,6 +97,7 @@ let chatLocation
 
 const tree = computed(() => indexThread(turns.value))
 const path = computed(() => threadPath(tree.value, leaf.value))
+const rootVersions = computed(() => tree.value.children.get(null) ?? [])
 const sidebarPath = computed(() => {
   const index = path.value.findIndex(turn => turn.id === expanded.value)
   return index < 0 ? path.value : path.value.slice(0, index + 1)
@@ -555,6 +556,10 @@ function versions(turn) {
   return tree.value.children.get(turn.parent_id) ?? []
 }
 
+function toggleBranches(turn) {
+  expanded.value = expanded.value === turn.id ? null : turn.id
+}
+
 function choose(item) {
   if (modal.value === 'agent') agentId.value = item.id
   else modelId.value = item.id
@@ -991,22 +996,26 @@ onUnmounted(() => {
         <button class="icon-button" aria-label="ツリーを閉じる" @click="right = false">×</button>
       </header>
       <nav class="tree-list" aria-label="分岐">
-        <template v-for="turn in sidebarPath" :key="turn.id">
+        <button v-if="sidebarPath.length && rootVersions.length > 1" class="tree-count"
+          :aria-expanded="expanded === sidebarPath[0].id" @click="toggleBranches(sidebarPath[0])">先頭の分岐 (+他{{ rootVersions.length - 1 }}件)</button>
+        <template v-for="(turn, index) in sidebarPath" :key="turn.id">
           <div v-if="expanded !== turn.id" class="tree-row">
+            <span class="tree-rail" aria-hidden="true"></span>
             <button class="tree-text" :title="turn.prompt || turn.answer" @click="linkTurn(turn)">{{ turn.prompt || turn.answer }}</button>
-            <button v-if="versions(turn).length > 1" class="tree-count" aria-expanded="false"
-              @click="expanded = turn.id">+他{{ versions(turn).length - 1 }}件の分岐</button>
+            <button v-if="sidebarPath[index + 1] && tree.children.get(turn.id).length > 1" class="tree-count"
+              :aria-expanded="expanded === sidebarPath[index + 1].id"
+              @click="toggleBranches(sidebarPath[index + 1])">+他{{ tree.children.get(turn.id).length - 1 }}件の分岐</button>
           </div>
-          <template v-else>
+          <div v-else class="tree-branches" :class="{ root: turn.parent_id === null }">
             <div v-for="alternative in versions(turn)" :key="alternative.id" class="tree-row alternative"
-              :class="{ faint: alternative.id === turn.id }"
               :aria-current="alternative.id === turn.id ? 'true' : null">
+              <span class="tree-rail" aria-hidden="true"></span>
               <button class="tree-text" :title="alternative.prompt || alternative.answer"
                 @click="selectTurn(alternative, { keepExpanded: alternative.id !== turn.id })">{{ alternative.prompt || alternative.answer }}</button>
               <button class="tree-count"
                 @click="selectTurn(alternative, { longest: true })">以降{{ tree.longest.get(alternative.id).length }}件の会話</button>
             </div>
-          </template>
+          </div>
         </template>
       </nav>
     </aside>

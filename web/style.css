@@ -116,7 +116,7 @@ h4 { font-size: .95rem; margin-top: .85rem; }
 .library-list, .tree-list { overflow: auto; padding: .35rem .5rem; }
 .library-row, .tree-row { display: flex; align-items: center; min-width: 0; border-radius: .4rem; }
 .library-row:hover, .library-row.active, .library-name[aria-pressed="true"] { background: var(--surface); }
-.library-row.child, .library-empty, .tree-row.alternative { padding-inline-start: 1.5em; }
+.library-row.child, .library-empty { padding-inline-start: 1.5em; }
 .library-name { flex: 1; min-width: 0; display: flex; gap: .4rem; align-items: center; padding: .42rem .45rem; }
 .library-empty { margin: .25rem .45rem .5rem; }
 .drop-end { height: 2rem; }
@@ -247,6 +247,46 @@ article { margin: .75rem 0 1.7rem; }
 .tree-sidebar { border-left: 1px solid var(--line); }
 .resize-handle { position: absolute; inset: 0 auto 0 -4px; z-index: 1; width: 8px; touch-action: none; cursor: col-resize; }
 .library .resize-handle { inset: 0 -4px 0 auto; }
+.tree-list { --tree-axis: .5rem; --tree-indent: 1rem; }
+.tree-rail {
+  position: relative;
+  align-self: stretch;
+  flex: 0 0 1rem;
+  color: var(--muted);
+}
+.tree-rail::before, .tree-rail::after, .tree-row.alternative::before {
+  content: "";
+  position: absolute;
+}
+.tree-rail::before {
+  inset-block: 0;
+  inset-inline-start: var(--tree-axis);
+  border-inline-start: 1px solid currentColor;
+}
+.tree-rail::after {
+  inset-block-start: 50%;
+  inset-inline-start: calc(var(--tree-axis) - 3px);
+  transform: translateY(-50%);
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  background: var(--panel);
+}
+.tree-list > .tree-row:first-of-type > .tree-rail::before,
+.tree-branches.root > .tree-row:first-child > .tree-rail::before { inset-block-start: 50%; }
+.tree-row:last-child > .tree-rail::before { inset-block-end: 50%; }
+.tree-row.alternative { position: relative; }
+.tree-row.alternative > .tree-rail { flex-basis: calc(1rem + var(--tree-indent)); }
+.tree-row.alternative > .tree-rail::after { margin-inline-start: var(--tree-indent); }
+.tree-row.alternative::before {
+  inset-block-start: 50%;
+  inset-inline-start: var(--tree-axis);
+  width: var(--tree-indent);
+  border-block-start: 1px solid var(--muted);
+}
+.tree-row[aria-current="true"] > button { opacity: .42; }
 .tree-text { min-width: 0; flex: 1; }
 .tree-count { font-size: .74rem; color: var(--muted); flex-shrink: 0; }
 .drawer-backdrop, .mobile-menu { display: none; }
